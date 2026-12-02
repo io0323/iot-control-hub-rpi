@@ -158,7 +158,8 @@ void Core::on_rule_fired(std::size_t i, command::CommandOutputs& cmd_out, Output
                                 "active", rule_trigger(i, "fired").dump(), now_ms()},
          out);
   out.logs.push_back("event=rule_fired rule=" + rule.id +
-                     " priority=" + std::string{command::to_string(rule.priority)});
+                     " priority=" + std::string{command::to_string(rule.priority)} +
+                     " trigger_msg_id=" + (trigger_msg_id_.empty() ? "-" : trigger_msg_id_));
   for (const auto& action : rule.then) {
     if (const auto* m = std::get_if<rules::ModeAction>(&action)) {
       if (const auto change = mode_.raise(m->mode, rule.id)) {
@@ -226,12 +227,15 @@ void Core::send_rule_commands(std::size_t i, bool hold_only, command::CommandOut
       }
     }
     payload["origin"] = origin;
-    if (a->hold) {
-      (void)commands_.keep(owner, a->device, std::move(payload), cmd_out);
-    } else {
-      (void)commands_.submit(
-          command::CommandManager::Submit{a->device, std::move(payload), owner, true}, cmd_out);
-    }
+    const auto cmd_id =
+        a->hold ? commands_.keep(owner, a->device, std::move(payload), cmd_out)
+                : commands_.submit(
+                      command::CommandManager::Submit{a->device, std::move(payload), owner, true},
+                      cmd_out);
+    // 経路を辿るログ（NFR-08）：値を運んだ電文の msg_id → 指令の cmd_id
+    out.logs.push_back("event=cmd_issued cmd_id=" + cmd_id + " rule=" + rule.id +
+                       " target=" + a->device +
+                       " trigger_msg_id=" + (trigger_msg_id_.empty() ? "-" : trigger_msg_id_));
   }
 }
 
@@ -353,8 +357,7 @@ std::optional<std::string> Core::approve_emergency_release(std::string_view reas
       if (emergency && mode_.restored_rules().contains(id)) {
         if (const auto i = rules_.find(id)) {
           const auto& rule = rules_.rules().at(*i);
-          if (rules::RuleEngine::eval(rule.when, rule, false, *rule_view_) !=
-              rules::Tri::kFalse) {
+          if (rules::RuleEngine::eval(rule.when, rule, false, *rule_view_) != rules::Tri::kFalse) {
             return std::nullopt;  // unsafe（成立している・不明）
           }
         }

@@ -51,6 +51,7 @@
 #include "core/mode/SystemModeController.h"
 #include "core/quality/Quality.h"
 #include "core/rules/RuleEngine.h"
+#include "core/sysmon/HostResourceMonitor.h"
 #include "core/uart/Frames.h"
 #include "core/uart/Profile.h"
 #include "core/uart/UartBridge.h"
@@ -101,6 +102,10 @@ struct AdminRequest {  // NOLINT(clang-analyzer-core.uninitialized.Assign)：既
   std::string cmd;       // devices・rules・stats・approve・cmd・diag
   Json args = Json::object();
 };
+// 自己監視の値（sysmon スレッドが10秒ごとに入れる。FR-06）。nullopt は取得の失敗（quality fault）
+struct SysmonSample {
+  std::vector<std::pair<std::string, std::optional<double>>> readings;  // (channel, value)
+};
 // history スレッドが上限で捨てた件数（DATA_DROPPED で知らせる）
 struct HistoryDropped {
   std::uint64_t count = 0;
@@ -112,8 +117,9 @@ struct Reload {
   std::vector<uart::Profile> devices;
   command::RequestRules requests;
 };
-using Inbound = std::variant<UartReceived, UartLinkUp, UartLinkDown, MqttConnected,
-                             MqttDisconnected, MqttReceived, Reload, AdminRequest, HistoryDropped>;
+using Inbound =
+    std::variant<UartReceived, UartLinkUp, UartLinkDown, MqttConnected, MqttDisconnected,
+                 MqttReceived, Reload, AdminRequest, HistoryDropped, SysmonSample>;
 
 // ---- 出力
 struct UartTx {
@@ -214,6 +220,10 @@ class Core {
   [[nodiscard]] const command::RequestHandler& requests() const { return requests_; }
   [[nodiscard]] const rules::RuleEngine& rules() const { return rules_; }
   [[nodiscard]] const mode::SystemModeController& system_mode() const { return mode_; }
+  // HOST_RESOURCE_HIGH・NORMAL のしきい値（gateway.yaml の sysmon。既定は HostThresholds::defaults）
+  void set_host_thresholds(sysmon::HostThresholds t) {
+    host_ = sysmon::HostResourceMonitor{std::move(t)};
+  }
   // 時刻帯の判定に使う UTC からの差（既定は Asia/Tokyo の +9:00）
   void set_utc_offset(UtcOffsetFn fn) { utc_offset_ = std::move(fn); }
   // 宛先が online か（UART は online・suspect、MQTT のデバイスも online・suspect）
@@ -271,6 +281,7 @@ class Core {
   void record_request(const std::string& request_id, Outputs& out) const;
   [[nodiscard]] Json rule_trigger(std::size_t i, std::string_view what) const;
   void on_admin(const AdminRequest& msg, Outputs& out);
+  void on_sysmon(const SysmonSample& msg, Outputs& out);
   [[nodiscard]] Json admin_devices() const;
   [[nodiscard]] Json admin_rules() const;
   [[nodiscard]] Json admin_stats() const;
@@ -303,6 +314,8 @@ class Core {
   bool mqtt_connected_ = false;
   std::vector<mode::ModeChange> pending_mode_changes_;  // 承認の hook が積み、flush が発行する
   std::map<std::string, std::uint64_t> admin_requests_;  // gwctl cmd の request_id → 管理要求の id
+  sysmon::HostResourceMonitor host_;
+  std::string trigger_msg_id_;  // 評価中の値を運んだ電文の msg_id（ログで経路を辿る：NFR-08）
 };
 
 }  // namespace gw::core

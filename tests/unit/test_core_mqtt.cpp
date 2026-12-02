@@ -177,7 +177,8 @@ TEST_F(CoreMqttTest, OwnMessagesAreIgnored) {
   own["device_id"] = "mcu-c-01";
   (void)mqtt(own, "state");
   EXPECT_EQ(core.stats().devices_registered, 0U);
-  EXPECT_EQ(core.registry().find("gw-01"), nullptr);
+  // gw-01 は自己監視の値のために静的に登録している（Phase 6）が、自分の電文では状態を変えない
+  EXPECT_EQ(core.registry().effective_status("gw-01"), std::nullopt);
 }
 
 TEST_F(CoreMqttTest, UartTelemetryAlsoUpdatesRegistry) {

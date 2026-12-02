@@ -107,6 +107,10 @@ void MqttIngest::handle(const MqttMessage& message) {
     ++stats_.own_echo;
     return;
   }
+  // 経路を辿るログ（NFR-08）。telemetry は量が多いので debug（負荷試験では debug で動かす）
+  spdlog::log(result.kind == core::kKindTelemetry ? spdlog::level::debug : spdlog::level::info,
+              "event=mqtt_in msg_id={} device={} kind={}", parsed.value("msg_id", ""),
+              parsed.value("device_id", ""), result.kind);
   core::Inbound inbound{core::MqttReceived{message.topic, std::move(parsed), result.kind,
                                            received_at, message.retained}};
   const bool pushed = push_(std::move(inbound));

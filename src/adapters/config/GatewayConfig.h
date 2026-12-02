@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "core/sysmon/HostResourceMonitor.h"
+
 namespace gw::adapters {
 
 class ConfigError : public std::runtime_error {
@@ -59,6 +61,12 @@ struct GatewayConfig {
   struct Admin {
     std::filesystem::path socket = "/run/iot-gw/gwctl.sock";
   } admin;
+  // 自己監視（FR-06）。HOST_RESOURCE_HIGH・NORMAL のしきい値（open-questions #53）
+  struct Sysmon {
+    std::filesystem::path procfs_root = "/";  // /proc と /sys を読む根（テストで差し替える）
+    std::optional<std::filesystem::path> disk_path;  // 省略時は history.db_path のディレクトリ
+    core::sysmon::HostThresholds thresholds = core::sysmon::HostThresholds::defaults();
+  } sysmon;
   std::string log_level = "info";
 };
 

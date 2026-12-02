@@ -5,6 +5,7 @@
 // mqtt-out と uart-out を閉じて終わる。
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -32,6 +33,11 @@ class CoreRunner {
 
   void run();
   [[nodiscard]] CoreRunnerStats stats() const;
+  // core のループが最後に1周した時刻（ウォッチドッグ：詳細設計書 第4章）
+  [[nodiscard]] std::chrono::steady_clock::time_point last_loop() const {
+    return std::chrono::steady_clock::time_point{
+        std::chrono::steady_clock::duration{last_loop_.load()}};
+  }
   // 統計のログ（core のスレッドで kStatsInterval ごとと終了時に呼ぶ。他のスレッドの統計も読める）
   // ルールの reconnect（uart・mqtt）。CoreRunner のスレッドから呼ぶ
   void on_reconnect(std::function<void(bool uart, bool mqtt)> handler) {
@@ -62,6 +68,8 @@ class CoreRunner {
   std::function<void(bool, bool)> reconnect_handler_;
   std::function<void(const core::AdminReply&)> admin_handler_;
   core::BoundedQueue<core::history::HistoryRecord>* history_ = nullptr;
+  std::atomic<std::chrono::steady_clock::rep> last_loop_{
+      std::chrono::steady_clock::now().time_since_epoch().count()};
   mutable std::mutex stats_mutex_;
   CoreRunnerStats stats_;
 };

@@ -641,3 +641,53 @@ TEST_F(CoreRulesTest, ReloadKeepsPendingProgress) {
   out = advance(Millis{1000});  // 最初の成立から10秒（再読込で数え直さない）
   EXPECT_EQ(events(out, "RULE_FIRED").size(), 1U);
 }
+
+TEST_F(CoreRulesTest, SysmonPublishesGwTelemetryHostResourceEventsAndFeedsRules) {
+  boot(R"(
+rules:
+  - id: hot-gateway
+    priority: auto
+    when: {device: gw-01, channel: cpu_temp, op: ">=", value: 60.0}
+    then:
+      - {action: notify, level: warning, message: "ゲートウェイが熱い"}
+)");
+  auto out = take(core->step(gw::core::SysmonSample{
+      {{"cpu_temp", 72.0}, {"cpu_usage", 10.0}, {"mem_used", std::nullopt}, {"disk_used", 20.0}}}));
+  const auto telemetry = of(out, "gw-01/telemetry");
+  ASSERT_EQ(telemetry.size(), 1U);
+  const auto& readings = telemetry[0]["readings"];
+  ASSERT_EQ(readings.size(), 4U);
+  EXPECT_EQ(readings[0]["channel"], "cpu_temp");
+  EXPECT_EQ(readings[0]["quality"], "good");
+  EXPECT_EQ(readings[2]["channel"], "mem_used");
+  EXPECT_EQ(readings[2]["quality"], "fault");  // 取得に失敗した値（v0.2.3 #45）
+  const auto high = events(out, "HOST_RESOURCE_HIGH");
+  ASSERT_EQ(high.size(), 1U);
+  EXPECT_EQ(high[0]["severity"], "warning");
+  EXPECT_EQ(high[0]["detail"],
+            (Json{{"channel", "cpu_temp"}, {"value", 72.0}, {"threshold", 70.0}}));
+  // 自己監視の値はルールの入力にもなる（FR-06）
+  ASSERT_EQ(events(out, "RULE_FIRED").size(), 1U);
+  EXPECT_EQ(events(out, "RULE_FIRED")[0]["detail"]["rule_id"], "hot-gateway");
+  // 下がって解除
+  out = take(core->step(gw::core::SysmonSample{{{"cpu_temp", 50.0}}}));
+  ASSERT_EQ(events(out, "HOST_RESOURCE_NORMAL").size(), 1U);
+  EXPECT_EQ(events(out, "HOST_RESOURCE_NORMAL")[0]["severity"], "info");
+  EXPECT_EQ(events(out, "RULE_CLEARED").size(), 1U);
+  // プロファイルにないチャネルは無視する
+  out = take(core->step(gw::core::SysmonSample{{{"fan_rpm", 1.0}}}));
+  EXPECT_TRUE(of(out, "gw-01/telemetry").empty());
+}
+
+TEST_F(CoreRulesTest, SysmonThresholdsComeFromConfig) {
+  boot("rules: []");
+  gw::core::sysmon::HostThresholds t;
+  t.by_channel["mem_used"] = gw::core::sysmon::Threshold{50.0, 60.0};
+  core->set_host_thresholds(t);
+  const auto out =
+      take(core->step(gw::core::SysmonSample{{{"mem_used", 61.0}, {"cpu_temp", 99.0}}}));
+  const auto high = events(out, "HOST_RESOURCE_HIGH");
+  ASSERT_EQ(high.size(), 1U);  // cpu_temp のしきい値は置いていない
+  EXPECT_EQ(high[0]["severity"], "critical");
+  EXPECT_EQ(high[0]["detail"]["threshold"], 60.0);
+}

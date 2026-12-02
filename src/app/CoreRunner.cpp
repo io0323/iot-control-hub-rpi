@@ -48,6 +48,7 @@ void CoreRunner::run() {
       break;
     }
     dispatch(core_.on_timer(clock_.steady_now()));
+    last_loop_ = std::chrono::steady_clock::now().time_since_epoch().count();
     if (stats_handler_ && clock_.steady_now() >= next_stats) {
       stats_handler_(core_, false);
       next_stats = clock_.steady_now() + kStatsInterval;
@@ -122,6 +123,7 @@ void CoreRunner::dispatch(core::Outputs out) {
   if (uart_pushed && uart_notify_) {
     uart_notify_();
   }
+  std::uint64_t mqtt_dropped = 0;
   for (auto& tx : out.mqtt) {
     // 満杯なら古い telemetry を追い出す。telemetry が無いときは新しい方を捨てる（第3章）
     const auto result = mqtt_out_.try_push_evicting(
@@ -131,7 +133,12 @@ void CoreRunner::dispatch(core::Outputs out) {
       ++stats_.mqtt_evicted;
     } else if (result == core::PushResult::kRejected) {
       ++stats_.mqtt_dropped;
+      ++mqtt_dropped;
     }
+  }
+  if (mqtt_dropped > 0) {
+    // 破棄数を公開する（基本設計 第8章「キュー満杯」、open-questions #54）
+    (void)inbound_.try_push(core::Inbound{core::HistoryDropped{mqtt_dropped, "mqtt_out"}});
   }
 }
 

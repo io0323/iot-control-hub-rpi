@@ -4,6 +4,7 @@
 //   設定を読んで検証する（誤りは終了コード 2）→ 各スレッドを起動する。
 // 終了（第3章、SIGTERM・SIGINT）：
 //   受信停止 → core が inbound を空にする → mqtt-tx が gw-01 の offline の state を送り切る → 切断。
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -34,9 +35,12 @@
 #include "adapters/mqtt/MosquittoClient.h"
 #include "adapters/mqtt/MqttIngest.h"
 #include "adapters/mqtt/SchemaValidator.h"
+#include "adapters/platform/Notifier.h"
 #include "adapters/platform/SignalWatcher.h"
+#include "adapters/platform/SysInfo.h"
 #include "app/CoreRunner.h"
 #include "app/MqttTxWorker.h"
+#include "app/Supervisor.h"
 #include "app/UartIo.h"
 #include "core/Core.h"
 #include "core/common/BoundedQueue.h"
@@ -54,6 +58,8 @@ using gw::core::BoundedQueue;
 constexpr int kExitOk = 0;
 constexpr int kExitUsage = 2;  // 設定・引数の誤り（第4章）
 constexpr long kSecondsPerMinute = 60;
+// 自己監視の周期（gw-01 のプロファイルの cpu_temp・cpu_usage・mem_used・disk_used：10秒）
+constexpr std::chrono::milliseconds kSysmonPeriod{10'000};
 constexpr std::chrono::milliseconds kMqttCallbackWait{
     200};  // mqtt-loop が inbound で待つ上限（第3章）
 
@@ -304,6 +310,36 @@ std::function<gw::core::Json()> make_reload(const gw::adapters::GatewayConfig& c
   };
 }
 
+// MQTT クライアントのコールバック：受信は検証して inbound へ、接続のたびに購読し直し、接続の変化を
+// mqtt-tx と core に知らせる。購読まで終わったら on_subscribed（READY=1）
+void wire_mqtt(gw::adapters::MosquittoClient& client, gw::adapters::MqttIngest& ingest,
+               gw::app::MqttTxWorker& mqtt_tx, BoundedQueue<gw::core::Inbound>& inbound,
+               const std::string& site, std::function<void()> on_subscribed) {
+  client.on_message(
+      [&ingest](const gw::adapters::MqttMessage& message) { ingest.handle(message); });
+  client.on_connection(
+      [&client, &mqtt_tx, &inbound, site,
+       on_subscribed = std::move(on_subscribed)](gw::adapters::ConnectionEvent event) {
+        const bool connected = event == gw::adapters::ConnectionEvent::kConnected;
+        if (connected) {
+          for (const auto& topic : gw::adapters::MqttIngest::subscriptions(site)) {
+            client.subscribe(topic, 1);  // clean session なので接続のたびに購読し直す
+          }
+        }
+        mqtt_tx.on_connection(event);
+        spdlog::info("event=mqtt_{}", connected ? "connected" : "disconnected");
+        const gw::core::Inbound msg = connected ? gw::core::Inbound{gw::core::MqttConnected{}}
+                                                : gw::core::Inbound{gw::core::MqttDisconnected{}};
+        if (!inbound.push_for(msg, kMqttCallbackWait) && !inbound.closed()) {
+          spdlog::warn("event=inbound_full source=mqtt-loop dropped=connection_event");
+        }
+        if (connected && on_subscribed) {
+          on_subscribed();
+        }
+      });
+  client.on_published([&mqtt_tx](int mid) { mqtt_tx.on_published(mid); });
+}
+
 int run(int argc, char** argv) {
   const auto args = parse_args(argc, argv);
   if (!args) {
@@ -348,6 +384,7 @@ int run(int argc, char** argv) {
   setup_logging(config.log_level);
 
   gw::adapters::SignalWatcher::block_signals();
+  auto notifier = gw::adapters::SystemdNotifier::from_environment();  // スレッドを作る前に読む
   StopSignal stop;
   // ルールの時刻帯は gateway.yaml の timezone で判定する（open-questions #37）
   ::setenv("TZ", config.timezone.c_str(), 1);  // NOLINT(concurrency-mt-unsafe)：スレッドを作る前
@@ -384,24 +421,12 @@ int run(int argc, char** argv) {
   gw::adapters::MqttIngest ingest(*validator, own_devices, clock, [&](gw::core::Inbound msg) {
     return inbound.push_for(std::move(msg), gw::adapters::MqttIngest::kInboundWait);
   });
-  client.on_message([&](const gw::adapters::MqttMessage& message) { ingest.handle(message); });
-  client.on_connection([&](gw::adapters::ConnectionEvent event) {
-    if (event == gw::adapters::ConnectionEvent::kConnected) {
-      for (const auto& topic : gw::adapters::MqttIngest::subscriptions(config.site)) {
-        client.subscribe(topic, 1);  // clean session なので接続のたびに購読し直す
-      }
-    }
-    mqtt_tx.on_connection(event);
-    spdlog::info("event=mqtt_{}",
-                 event == gw::adapters::ConnectionEvent::kConnected ? "connected" : "disconnected");
-    const gw::core::Inbound msg = event == gw::adapters::ConnectionEvent::kConnected
-                                      ? gw::core::Inbound{gw::core::MqttConnected{}}
-                                      : gw::core::Inbound{gw::core::MqttDisconnected{}};
-    if (!inbound.push_for(msg, kMqttCallbackWait) && !inbound.closed()) {
-      spdlog::warn("event=inbound_full source=mqtt-loop dropped=connection_event");
+  std::atomic<gw::app::Supervisor*> supervisor{nullptr};
+  wire_mqtt(client, ingest, mqtt_tx, inbound, config.site, [&] {
+    if (auto* s = supervisor.load()) {
+      s->mark_ready();  // 接続と購読が終わったら READY=1（第4章「起動の手順」）
     }
   });
-  client.on_published([&](int mid) { mqtt_tx.on_published(mid); });
 
   const auto will = core.gw_offline_state();
   gw::adapters::MqttConnectOptions options;
@@ -475,6 +500,17 @@ int run(int argc, char** argv) {
   spdlog::info("event=start version={} boot_id={} site={} uart={} mqtt={}:{}", gw::kVersion,
                boot_id, config.site, config.uart.path, config.mqtt.host, config.mqtt.port);
   core.set_utc_offset(utc_offset);
+  core.set_host_thresholds(config.sysmon.thresholds);
+  // 運用のスレッド：READY・WATCHDOG（systemd）と自己監視（FR-06）
+  gw::adapters::ProcfsSysInfo sysinfo(
+      config.sysmon.procfs_root,
+      config.sysmon.disk_path.value_or(config.history.db_path.parent_path()));
+  gw::app::Supervisor ops(
+      notifier, notifier.watchdog_interval(), sysinfo, kSysmonPeriod,
+      [&] { return runner.last_loop(); },
+      [&](gw::core::SysmonSample s) { return inbound.try_push(gw::core::Inbound{std::move(s)}); });
+  supervisor = &ops;
+  ops.start();
   std::thread history_thread([&] { history.run(); });
   std::thread mqtt_tx_thread([&] { mqtt_tx.run(); });
   std::thread core_thread([&] { runner.run(); });
@@ -483,6 +519,9 @@ int run(int argc, char** argv) {
 
   stop.wait();
   spdlog::info("event=stopping");
+  notifier.stopping();  // STOPPING=1
+  supervisor = nullptr;
+  ops.stop();
   admin.stop();
   uart_io.stop();   // 受信停止
   inbound.close();  // core が inbound を空にして offline の state を出す

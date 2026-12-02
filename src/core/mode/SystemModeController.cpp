@@ -47,6 +47,14 @@ std::optional<ModeChange> SystemModeController::raise(std::string_view to,
   return std::nullopt;
 }
 
+std::optional<ModeChange> SystemModeController::history_failed() {
+  history_failing_ = true;  // EMERGENCY 中でも覚えておく（承認のあとに ALERT へ）
+  if (mode_ != kNormal) {
+    return std::nullopt;
+  }
+  return change(std::string{kAlert}, std::string{kHistoryWriteFailed});
+}
+
 std::optional<ModeChange> SystemModeController::approve(std::string reason) {
   if (mode_ == kNormal) {
     return std::nullopt;

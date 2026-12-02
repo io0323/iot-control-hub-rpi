@@ -481,6 +481,9 @@ int run(int argc, char** argv) {
         (void)inbound.try_push(gw::core::Inbound{gw::core::HistoryDropped{dropped, "history"}});
       },
       core.system_mode().mode());
+  history.on_health([&](bool failing) {
+    return inbound.try_push(gw::core::Inbound{gw::core::HistoryHealth{failing}});
+  });
   runner.set_history(&history_queue);
 
   // gwctl（admin スレッド）。ソケットを作れなければログに出して gwctl なしで動く（#48）

@@ -344,10 +344,28 @@ void Core::apply_mode_change(const mode::ModeChange& change, command::CommandOut
   apply_effects(effects, out);
 }
 
+void Core::on_history_health(const HistoryHealth& msg, Outputs& out) {
+  // キューの満杯（HistoryDropped）では ALERT に入らない。ここは書き込みの失敗と回復だけ（#59）
+  const auto change =
+      msg.failing
+          ? mode_.history_failed()
+          : mode_.history_recovered([this](const std::string& id) { return rule_active(id); });
+  if (!change) {
+    return;
+  }
+  command::CommandOutputs cmd_out;
+  std::vector<command::RequestAck> acks;
+  apply_mode_change(*change, cmd_out, out);
+  flush(cmd_out, acks, out);
+}
+
 std::optional<std::string> Core::approve_emergency_release(std::string_view reason) {
   if (mode_.mode() != mode::kNormal) {
     // 条件の回復：EMERGENCY は入れたルールがすべて idle、ALERT は active でない（#36・#29）
     const bool emergency = mode_.emergency();
+    if (!emergency && mode_.history_failing()) {
+      return std::nullopt;  // unsafe：ALERT の理由（履歴の書き込みの失敗）が残っている（#60）
+    }
     for (const auto& id : mode_.entered_by()) {
       if (emergency ? !rule_idle(id) : rule_active(id)) {
         return std::nullopt;  // unsafe
@@ -374,6 +392,12 @@ std::optional<std::string> Core::approve_emergency_release(std::string_view reas
           pending_mode_changes_.push_back(std::move(*change));
         }
         break;
+      }
+    }
+    // 履歴の書き込みがまだ失敗していれば、同じく ALERT に入る（#60。ルールで入っていれば変えない）
+    if (mode_.history_failing()) {
+      if (auto change = mode_.history_failed()) {
+        pending_mode_changes_.push_back(std::move(*change));
       }
     }
   }

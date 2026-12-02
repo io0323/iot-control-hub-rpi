@@ -29,6 +29,7 @@ add_library(gw_core STATIC
   core/CoreRules.cpp
   core/mode/SystemModeController.cpp
   core/rules/RuleEngine.cpp
+  core/sysmon/HostResourceMonitor.cpp
 )
 target_include_directories(gw_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gw_core PUBLIC nlohmann_json::nlohmann_json ${GW_YAML_TARGET} PRIVATE gw_options)
@@ -46,7 +47,9 @@ add_library(gw_adapters STATIC
   adapters/mqtt/MosquittoClient.cpp
   adapters/mqtt/MqttIngest.cpp
   adapters/mqtt/SchemaValidator.cpp
+  adapters/platform/Notifier.cpp
   adapters/platform/SignalWatcher.cpp
+  adapters/platform/SysInfo.cpp
   adapters/serial/SerialPort.cpp
 )
 target_include_directories(gw_adapters PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -58,6 +61,7 @@ configure_file(app/gw_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gw_vers
 add_library(gw_app STATIC
   app/CoreRunner.cpp
   app/MqttTxWorker.cpp
+  app/Supervisor.cpp
   app/UartIo.cpp
 )
 target_include_directories(gw_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/generated)

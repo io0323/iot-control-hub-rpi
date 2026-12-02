@@ -26,6 +26,7 @@ add_executable(gw_unit_tests
   unit/test_history.cpp
   unit/test_ingest.cpp
   unit/test_mqtt_tx.cpp
+  unit/test_ops.cpp
   unit/test_profile.cpp
   unit/test_quality.cpp
   unit/test_rule_engine.cpp

@@ -3,6 +3,7 @@
 #include <stdexcept>
 
 #include <mosquitto.h>
+#include <spdlog/spdlog.h>
 
 namespace gw::adapters {
 
@@ -17,6 +18,10 @@ MosquittoClient* self_of(void* userdata) {
 void cb_connect(mosquitto* /*mosq*/, void* userdata, int rc) {
   if (rc == 0) {
     self_of(userdata)->handle_connection(ConnectionEvent::kConnected);
+  } else {
+    // 認証の失敗など。再接続はライブラリが続ける
+    spdlog::warn("event=mqtt_connect_refused rc={} reason=\"{}\"", rc,
+                 mosquitto_connack_string(rc));
   }
 }
 

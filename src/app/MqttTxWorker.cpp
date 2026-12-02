@@ -168,6 +168,14 @@ void MqttTxWorker::send(core::MqttTx item) {
     }
     return;
   }
+  if (item.kind == core::kKindCmd) {
+    // 経路を辿るログ（NFR-08）：指令を送った時刻（負荷試験の NFR-01 はこれと受信のログの差）
+    const auto j = core::Json::parse(item.payload, nullptr, false);
+    if (!j.is_discarded()) {
+      spdlog::info("event=mqtt_out kind=cmd msg_id={} cmd_id={} target={}", j.value("msg_id", ""),
+                   j["payload"].value("cmd_id", ""), item.topic);
+    }
+  }
   const std::lock_guard lock(mutex_);
   ++stats_.published;
   if (item.qos > 0 && early_acks_.erase(result.mid) == 0) {

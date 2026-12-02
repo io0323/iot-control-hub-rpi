@@ -63,7 +63,10 @@ std::string format_ts(SystemTime at) {
   const auto day = floor<days>(at);
   const year_month_day ymd{day};
   const hh_mm_ss hms{at - day};
-  std::array<char, kTsLength + 1> buffer{};
+  // GCC 12 の -O2 は各値の範囲を追えず切り詰めを警告するので、最大の長さ（年が負・6桁など）でも
+  // 入る大きさにする。返すのは先頭の kTsLength 文字
+  constexpr std::size_t kBufferSize = 64;
+  std::array<char, kBufferSize> buffer{};
   std::snprintf(buffer.data(), buffer.size(), "%04d-%02u-%02uT%02d:%02d:%02d.%03dZ",
                 static_cast<int>(ymd.year()), static_cast<unsigned>(ymd.month()),
                 static_cast<unsigned>(ymd.day()), static_cast<int>(hms.hours().count()),

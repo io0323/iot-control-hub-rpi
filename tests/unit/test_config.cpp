@@ -272,3 +272,24 @@ TEST(RulesConfig, ErrorsListEveryProblem) {
   has(head + when + "    then: [{action: command, device: mcu-cpp-01, op: reboot}]\n",
       "/rules/0/then/0/op");
 }
+
+TEST(GatewayConfig, Sysmon) {
+  const auto c = parse_gateway_config(
+      "sysmon:\n  procfs_root: fixtures/root\n  disk_path: /data\n  clear_margin: 3\n"
+      "  thresholds:\n    cpu_temp: {warning: 60, critical: 75}\n",
+      "t", "/etc/iot-gw");
+  EXPECT_EQ(c.sysmon.procfs_root, std::filesystem::path("/etc/iot-gw/fixtures/root"));
+  EXPECT_EQ(c.sysmon.disk_path, std::filesystem::path("/data"));
+  EXPECT_EQ(c.sysmon.thresholds.clear_margin, 3.0);
+  EXPECT_EQ(c.sysmon.thresholds.by_channel.at("cpu_temp").warning, 60.0);
+  EXPECT_EQ(c.sysmon.thresholds.by_channel.at("mem_used").critical, 95.0);  // 既定のまま
+  const auto d = parse_gateway_config("site: home\n", "t", "/etc/iot-gw");
+  EXPECT_EQ(d.sysmon.procfs_root, std::filesystem::path("/"));
+  EXPECT_FALSE(d.sysmon.disk_path);
+  for (const auto* bad : {"sysmon: {thresholds: {cpu_temp: {warning: 80, critical: 70}}}\n",
+                          "sysmon: {thresholds: {fan: {warning: 1, critical: 2}}}\n",
+                          "sysmon: {thresholds: {cpu_temp: {warning: x}}}\n",
+                          "sysmon: {clear_margin: x}\n", "sysmon: {bogus: 1}\n"}) {
+    EXPECT_THROW((void)parse_gateway_config(bad, "t", "/etc"), ConfigError) << bad;
+  }
+}

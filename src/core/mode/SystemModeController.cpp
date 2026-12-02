@@ -53,6 +53,7 @@ std::optional<ModeChange> SystemModeController::approve(std::string reason) {
   }
   if (mode_ == kEmergency) {
     emergency_rules_.clear();
+    restored_rules_.clear();
   } else {
     alert_rules_.clear();
   }

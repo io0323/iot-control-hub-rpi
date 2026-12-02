@@ -10,6 +10,7 @@
 #include "core/Core.h"
 #include "core/common/Constants.h"
 #include "core/common/Optional.h"
+#include "core/common/Topics.h"
 
 namespace gw::core {
 
@@ -259,6 +260,53 @@ void Core::on_admin(const AdminRequest& msg, Outputs& out) {
   } else {
     out.admin.push_back(AdminReply{msg.id, error("知らないコマンド: " + msg.cmd)});
   }
+}
+
+}  // namespace gw::core
+
+namespace gw::core {
+
+// ------------------------------------------------------------ 自己監視（Phase 6）
+
+void Core::on_sysmon(const SysmonSample& msg, Outputs& out) {
+  const auto steady = clock_.steady_now();
+  Json readings = Json::array();
+  std::vector<rules::ChannelKey> changed;
+  for (const auto& [channel, value] : msg.readings) {
+    const auto& channels = config_.self_profile.channels;
+    const auto spec = std::find_if(channels.begin(), channels.end(),
+                                   [&name = channel](const auto& c) { return c.channel == name; });
+    if (spec == channels.end()) {
+      continue;  // プロファイルにないチャネル
+    }
+    const auto* v = opt_ptr(value);
+    // 取得に失敗した値は quality fault（v0.2.3 #45）。値は0を入れる
+    readings.push_back(Json{{"channel", channel},
+                            {"value", v != nullptr ? *v : 0.0},
+                            {"unit", spec->unit},
+                            {"quality", v != nullptr ? "good" : "fault"}});
+    if (registry_.update_reading(config_.device_id, channel, v != nullptr ? *v : 0.0,
+                                 v != nullptr ? "good" : "fault", steady)) {
+      changed.emplace_back(config_.device_id, channel);
+    }
+    if (v == nullptr) {
+      continue;  // fault では判定しない（#53）
+    }
+    if (const auto e = host_.observe(channel, *v)) {
+      publish_gw_event(
+          e->code, e->severity,
+          Json{{"channel", e->channel}, {"value", e->value}, {"threshold", e->threshold}}, out);
+    }
+  }
+  if (!readings.empty()) {
+    const std::string kind{kKindTelemetry};
+    publish(gw_envelope(kind, gw_seq_.next(kind), Json{{"readings", std::move(readings)}}), out);
+  }
+  std::vector<rules::RuleEffect> effects;
+  for (const auto& key : changed) {
+    rules_.on_channel(key, *rule_view_, steady, effects);  // 自己監視の値もルールの入力（FR-06）
+  }
+  apply_effects(effects, out);
 }
 
 }  // namespace gw::core

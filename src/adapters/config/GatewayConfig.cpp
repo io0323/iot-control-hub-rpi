@@ -118,7 +118,7 @@ GatewayConfig parse_gateway_config(const std::string& yaml_text, const std::stri
   }
   r.only(root,
          {"site", "mqtt", "uart", "profiles_dir", "schemas_dir", "devices_file", "requests_file",
-          "rules_file", "timezone", "queues", "history", "admin", "log_level"},
+          "rules_file", "timezone", "queues", "history", "admin", "sysmon", "log_level"},
          "");
 
   r.string(root["site"], "/site", config.site);
@@ -204,6 +204,52 @@ GatewayConfig parse_gateway_config(const std::string& yaml_text, const std::stri
   }
   if (const auto socket = under("admin", "socket")) {
     config.admin.socket = *socket;
+  }
+
+  if (const auto sysmon = root["sysmon"]) {
+    r.map(sysmon, "/sysmon");
+    if (sysmon.IsMap()) {
+      r.only(sysmon, {"procfs_root", "disk_path", "clear_margin", "thresholds"}, "/sysmon");
+      const auto path_of = [&](const char* key) -> std::optional<std::filesystem::path> {
+        std::string text;
+        r.string(sysmon[key], std::string{"/sysmon/"} + key, text);
+        if (text.empty()) {
+          return std::nullopt;
+        }
+        const std::filesystem::path path{text};
+        return path.is_absolute() ? path : base_dir / path;
+      };
+      config.sysmon.procfs_root = path_of("procfs_root").value_or("/");
+      config.sysmon.disk_path = path_of("disk_path");
+      auto& th = config.sysmon.thresholds;
+      if (const auto margin = sysmon["clear_margin"]) {
+        try {
+          th.clear_margin = margin.as<double>();
+        } catch (const YAML::Exception&) {
+          r.errors.emplace_back("/sysmon/clear_margin: 数値でない");
+        }
+      }
+      if (const auto list = sysmon["thresholds"]) {
+        r.map(list, "/sysmon/thresholds");
+        if (list.IsMap()) {
+          r.only(list, {"cpu_temp", "mem_used", "disk_used"}, "/sysmon/thresholds");
+          for (const auto& item : list) {
+            const auto channel = item.first.as<std::string>();
+            const auto ptr = "/sysmon/thresholds/" + channel;
+            try {
+              const core::sysmon::Threshold t{item.second["warning"].as<double>(),
+                                              item.second["critical"].as<double>()};
+              if (!(t.warning < t.critical)) {
+                r.errors.push_back(ptr + ": warning が critical より小さくない");
+              }
+              th.by_channel[channel] = t;
+            } catch (const YAML::Exception&) {
+              r.errors.push_back(ptr + ": warning と critical の数値が要る");
+            }
+          }
+        }
+      }
+    }
   }
 
   r.string(root["log_level"], "/log_level", config.log_level);

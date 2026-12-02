@@ -268,7 +268,11 @@ async def test_emergency_survives_restart(
         ), second.log()
         rules = await asyncio.to_thread(second.gwctl, "rules")
         assert rules["result"]["mode"] == "EMERGENCY"
-        # 条件はまだ判定できていない（値が来ていない）ので heat は idle：承認で戻せる
-        reply = await asyncio.to_thread(second.gwctl, "approve")
+        # 値がまだ無い（不明）ので、引き継いだ EMERGENCY は承認できない（#44）
+        early = await asyncio.to_thread(second.gwctl, "approve")
+        assert early["result"]["status"] == "rejected" and early["result"]["reason"] == "unsafe"
+        async with fake_device(broker) as dev:
+            await dev.feed("humidity", 50.0, 2)  # good の値で条件が偽
+            reply = await asyncio.to_thread(second.gwctl, "approve")
         assert reply["result"]["status"] == "done", reply
     second.stop()

@@ -5,7 +5,8 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2
     volumes:
-      - ${IOTSPEC_DIR:?make から起動する}/deploy/mosquitto:/mosquitto/config:ro
+      # 既定は共通仕様の deploy/mosquitto。負荷試験だけ load-NN のユーザーを足したもの（make load、#51）
+      - ${MOSQUITTO_DIR:?make から起動する}:/mosquitto/config:ro
 
   dev:
     build:

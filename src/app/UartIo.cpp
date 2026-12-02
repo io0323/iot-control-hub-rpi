@@ -124,6 +124,7 @@ void UartIo::disconnect() {
     ++stats_.disconnects;
   }
   spdlog::warn("event=uart_link_down path={}", path_);
+  link_lost_ = true;
   (void)inbound_.push(core::Inbound{core::UartLinkDown{}});
 }
 
@@ -132,6 +133,7 @@ void UartIo::handle_read() {
   const auto status = port_.read_some(data);
   const auto received_at = clock_.system_now();
   for (auto& decoded : reader_.feed(data)) {
+    backoff_ = kBackoffMin;  // 受信できた：つながっている（次に切れたら最初から数え直す）
     core::Inbound msg{core::UartReceived{std::move(decoded), received_at}};
     {
       const std::lock_guard lock(stats_mutex_);
@@ -167,18 +169,25 @@ void UartIo::handle_write() {
 }
 
 void UartIo::run() {
-  std::chrono::milliseconds backoff = kBackoffMin;
   while (!stopping_) {
     if (reconnect_.exchange(false)) {
-      backoff = kBackoffMin;  // 待たずに開き直す（開いていれば一度閉じる）
+      backoff_ = kBackoffMin;  // 待たずに開き直す（開いていれば一度閉じる）
       if (port_.is_open()) {
         spdlog::info("event=uart_reconnect path={}", path_);
         disconnect();
       }
+      link_lost_ = false;
+    }
+    if (link_lost_) {
+      // 切れたら待ってから開き直す。開けてもすぐ切れるデバイスファイル（抜いた直後など）で
+      // 開き直しを空回りさせない（FR-05 の指数バックオフ。受信できたら最初の間隔に戻す）
+      link_lost_ = false;
+      wait_backoff(backoff_);
+      backoff_ = std::min<std::chrono::milliseconds>(backoff_ * 2, kBackoffMax);
+      continue;
     }
     if (!port_.is_open()) {
       if (port_.open(path_, baud_)) {
-        backoff = kBackoffMin;
         {
           const std::lock_guard lock(stats_mutex_);
           ++stats_.opens;
@@ -187,9 +196,9 @@ void UartIo::run() {
         (void)inbound_.push(core::Inbound{core::UartLinkUp{}});
       } else {
         spdlog::debug("event=uart_open_failed error=\"{}\" retry_ms={}", port_.error(),
-                      backoff.count());
-        wait_backoff(backoff);
-        backoff = std::min<std::chrono::milliseconds>(backoff * 2, kBackoffMax);
+                      backoff_.count());
+        wait_backoff(backoff_);
+        backoff_ = std::min<std::chrono::milliseconds>(backoff_ * 2, kBackoffMax);
         continue;
       }
     }

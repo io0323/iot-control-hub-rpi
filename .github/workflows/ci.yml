@@ -7,8 +7,12 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "17 3 * * 1"   # 毎週月曜：spec-drift（iot-common-spec の main に対する先読み）
+    - cron: "17 3 * * 1"   # 毎週月曜：spec-drift（iot-common-spec の main に対する先読み）と負荷試験の1時間版
   workflow_dispatch:
+    inputs:
+      load_seconds:
+        description: 負荷試験（NFR-02）の長さ（秒）
+        default: "3600"
 
 env:
   IOTSPEC_REF: v0.2.3   # cmake/IotSpec.cmake と同じでなければ失敗する（scripts/check-iotspec-ref.sh）
@@ -115,6 +119,50 @@ jobs:
       - uses: actions/checkout@v4
       - name: ビルドと ctest（aarch64、GCC 12。NFR-10）
         run: make IN_DOCKER=1 test
+
+  fault-injection:
+    # 基本設計 第8章の表の全項目（Phase 6）。systemd を使う項目は systemd を PID 1 で動かすコンテナで
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    env:
+      IOTSPEC_MQTT_PASSWORD: ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: ブローカー停止・UART の切断・デバイス無応答・不正と破損・キュー満杯（pytest、tests/fault）
+        run: make fault
+      - name: 起動・異常終了（SIGKILL）・ハングアップ（SIGSTOP）・ディスク満杯・再読込・停止（systemd）
+        run: make fault-systemd
+      - name: 結果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fault-injection
+          path: |
+            fault.xml
+            build/fault-systemd.md
+          if-no-files-found: warn
+
+  load:
+    # NFR-01〜03。PR・push は5分の短い版、週次と手動は1時間版（手動は長さを指定できる）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      IOTSPEC_MQTT_PASSWORD: ci-${{ github.run_id }}
+      LOAD_SECONDS: ${{ github.event_name == 'schedule' && '3600' || github.event_name == 'workflow_dispatch' && inputs.load_seconds || '300' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 負荷試験（${{ env.LOAD_SECONDS }} 秒）
+        run: make load LOAD_SECONDS=$LOAD_SECONDS
+      - name: 結果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-${{ env.LOAD_SECONDS }}s
+          path: |
+            load.xml
+            build/load-results.json
+            build/load-results.md
+          if-no-files-found: warn
 
   spec-drift:
     # 第8章の4段目：ゴールデン照合と対応表の照合を iot-common-spec の main に対して回す。

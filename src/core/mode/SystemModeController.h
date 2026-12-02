@@ -70,8 +70,12 @@ class SystemModeController {
     mode_ = std::string{kEmergency};
     if (rule) {
       emergency_rules_.insert(*rule);
+      restored_rules_.insert(*rule);
     }
   }
+  // 再起動で引き継いだ EMERGENCY に入れたルール。条件が good の値で偽と評価されるまでは
+  // 回復とみなさない（不明は回復ではない。open-questions #44、Phase 6 で直した）
+  [[nodiscard]] const std::set<std::string>& restored_rules() const { return restored_rules_; }
   // 再読込でルールが消えた：記録からも外す
   void forget_rules() {
     alert_rules_.clear();
@@ -84,6 +88,7 @@ class SystemModeController {
   std::string mode_{kNormal};
   std::set<std::string> alert_rules_;
   std::set<std::string> emergency_rules_;
+  std::set<std::string> restored_rules_;
 };
 
 }  // namespace gw::core::mode

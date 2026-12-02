@@ -46,6 +46,7 @@ Core::Core(CoreConfig config, IClock& clock, IIdGenerator& ids)
     registry_.register_static(profile);
   }
   registry_.register_static(config_.uart_profile);
+  registry_.register_static(config_.self_profile);  // gw-01 の自己監視の値もルールの入力にする
   setup_rules();
 }
 
@@ -87,6 +88,8 @@ Outputs Core::step(const Inbound& msg) {
           on_reload(m, out);
         } else if constexpr (std::is_same_v<T, AdminRequest>) {
           on_admin(m, out);
+        } else if constexpr (std::is_same_v<T, SysmonSample>) {
+          on_sysmon(m, out);
         } else if constexpr (std::is_same_v<T, HistoryDropped>) {
           // 履歴を捨てた件数を知らせる（基本設計 第8章、共通仕様 第6章 DATA_DROPPED）
           publish_gw_event("DATA_DROPPED", "warning",
@@ -286,7 +289,9 @@ void Core::apply_message(const Json& message, const std::string& kind, SystemTim
   for (const auto& key : changed) {
     rules_.on_channel(key, *rule_view_, clock_.steady_now(), effects);
   }
+  trigger_msg_id_ = message.value("msg_id", "");
   apply_effects(effects, out);
+  trigger_msg_id_.clear();
 }
 
 void Core::apply_liveness(const std::optional<device::LivenessChange>& change, Outputs& out) {

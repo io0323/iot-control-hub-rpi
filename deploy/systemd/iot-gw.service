@@ -1,0 +1,37 @@
+# iot-gw（作品03、gw-01）の systemd ユニット（基本設計 第8章「systemdユニット」に Phase 6 で
+# RuntimeDirectory・StateDirectory を足したもの）。入れ方は scripts/install.sh と README「実機に入れる」。
+[Unit]
+Description=IoT Gateway (iot-control-hub-rpi, gw-01)
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+# READY=1 は MQTT の接続と購読のあと（つながらなくても3秒）。WATCHDOG=1 は core のループが
+# WatchdogSec の半分以内に1周したときだけ送る（詳細設計書 第4章）
+Type=notify
+NotifyAccess=main
+User=iotgw
+Group=iotgw
+SupplementaryGroups=dialout
+ExecStart=/usr/local/bin/iot-gw --config /etc/iot-gw/gateway.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+WatchdogSec=10s
+Restart=on-failure
+RestartSec=2s
+TimeoutStartSec=15s
+TimeoutStopSec=10s
+# MQTT のパスワード（$CREDENTIALS_DIRECTORY/mqtt_password）
+LoadCredential=mqtt_password:/etc/iot-gw/credentials/mqtt_password
+# gwctl のソケット（/run/iot-gw/gwctl.sock、0660）と履歴DB（/var/lib/iot-gw/history.db）
+RuntimeDirectory=iot-gw
+RuntimeDirectoryMode=0750
+StateDirectory=iot-gw
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iot-gw
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

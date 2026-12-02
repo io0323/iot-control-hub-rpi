@@ -96,7 +96,11 @@ class Gateway:
 
 class GatewayFactory(Protocol):
     def __call__(
-        self, uart: str, rules: str | None = None, state_dir: Path | None = None
+        self,
+        uart: str,
+        rules: str | None = None,
+        state_dir: Path | None = None,
+        overrides: dict[str, Any] | None = None,
     ) -> Gateway: ...
 
 
@@ -109,7 +113,12 @@ def gateway_factory(tmp_path: Path) -> Iterator[GatewayFactory]:
     config = os.environ.get("GW_CONFIG", str(ROOT / "ci" / "gateway.yaml"))
     started: list[tuple[subprocess.Popen[str], IO[str]]] = []
 
-    def start(uart: str, rules: str | None = None, state_dir: Path | None = None) -> Gateway:
+    def start(
+        uart: str,
+        rules: str | None = None,
+        state_dir: Path | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> Gateway:
         """ci/gateway.yaml をもとに、このテストの gateway.yaml を一時ディレクトリに作る。
         rules を渡すとその rules.yaml を使う。履歴DB と gwctl のソケットは state_dir（省略時は
         起動ごとに新しいディレクトリ）に置く。同じ state_dir で起動し直すと再起動になる。"""
@@ -130,6 +139,13 @@ def gateway_factory(tmp_path: Path) -> Iterator[GatewayFactory]:
                 "admin": {"socket": str(state / "gwctl.sock")},  # UNIX ソケットのパスは短く
             }
         )
+        for key, value in (overrides or {}).items():  # 障害注入・負荷試験：mqtt・queues・log_level など
+            if key == "expect_mqtt":
+                continue  # 試験側の指定（gateway.yaml には書かない）
+            if isinstance(value, dict) and isinstance(base.get(key), dict):
+                base[key] = {**base[key], **value}
+            else:
+                base[key] = value
         rules_path: Path | None = None
         if rules is not None:
             rules_path = tmp_path / f"rules-{n}.yaml"
@@ -145,7 +161,8 @@ def gateway_factory(tmp_path: Path) -> Iterator[GatewayFactory]:
         )
         started.append((process, log))
         gw = Gateway(process, log_path, rules_path=rules_path, state_dir=state)
-        assert gw.wait_for_log(r"event=mqtt_connected"), f"MQTT につながらない:\n{gw.log()}"
+        if (overrides or {}).get("expect_mqtt", True):
+            assert gw.wait_for_log(r"event=mqtt_connected"), f"MQTT につながらない:\n{gw.log()}"
         return gw
 
     try:

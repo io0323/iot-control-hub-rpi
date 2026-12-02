@@ -1,0 +1,23 @@
+# /etc/iot-gw/gateway.yaml（実機・systemd 用の例）。scripts/install.sh が置く。変更は再起動で反映する
+site: home
+mqtt:
+  host: localhost
+  port: 1883
+  keepalive_s: 60
+uart:
+  path: /dev/ttyAMA0
+  baud: 115200
+  device_id: mcu-c-01
+timezone: Asia/Tokyo
+history:
+  db_path: /var/lib/iot-gw/history.db      # StateDirectory
+admin:
+  socket: /run/iot-gw/gwctl.sock           # RuntimeDirectory
+sysmon:
+  procfs_root: /
+  disk_path: /var/lib/iot-gw
+  thresholds:
+    cpu_temp: {warning: 70, critical: 80}
+    mem_used: {warning: 85, critical: 95}
+    disk_used: {warning: 85, critical: 95}
+log_level: info

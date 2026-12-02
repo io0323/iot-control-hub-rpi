@@ -409,3 +409,37 @@ TEST_F(CoreHistoryTest, GwctlDiagSendsGetDiagAsAnInternalCommand) {
   (void)admin("diag", Json{{"device", kCpp}});
   EXPECT_FALSE(replies.back().body["ok"]);
 }
+
+TEST_F(CoreHistoryTest, RestoredEmergencyNeedsAGoodFalseEvaluationBeforeApproval) {
+  gw::core::CoreRestore r;
+  r.last_mode = "EMERGENCY";
+  r.last_mode_reason = "heat";
+  boot(r);
+  (void)cpp_state("online");
+  // 起動直後：heat は idle だが値がまだ無い（不明）。承認は通らない（#44）
+  (void)admin("approve");
+  EXPECT_EQ(replies.back().body["result"]["reason"], "unsafe");
+  // good の値で条件が偽になったら回復
+  (void)reading("humidity", 50.0);
+  // 値が途絶えて stale になったら、また不明（period 1000ms の3倍超）
+  for (int s = 0; s < 5; ++s) {
+    clock.advance(Millis{1000});
+    (void)take(core->on_timer(clock.steady_now()));
+  }
+  (void)admin("approve");
+  EXPECT_EQ(replies.back().body["result"]["reason"], "unsafe");
+  (void)reading("humidity", 50.0);
+  (void)admin("approve");
+  EXPECT_EQ(replies.back().body["result"]["status"], "done");
+  EXPECT_EQ(core->system_mode().mode(), "NORMAL");
+}
+
+TEST_F(CoreHistoryTest, RestoredEmergencyWithUnknownRuleNeedsOnlyApproval) {
+  gw::core::CoreRestore r;
+  r.last_mode = "EMERGENCY";
+  r.last_mode_reason = "approved_by_gwctl";  // ルールの id でない
+  boot(r);
+  (void)admin("approve");
+  EXPECT_EQ(replies.back().body["result"]["status"], "done");
+  EXPECT_EQ(core->system_mode().mode(), "NORMAL");
+}

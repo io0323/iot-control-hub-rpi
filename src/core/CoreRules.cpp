@@ -348,6 +348,17 @@ std::optional<std::string> Core::approve_emergency_release(std::string_view reas
       if (emergency ? !rule_idle(id) : rule_active(id)) {
         return std::nullopt;  // unsafe
       }
+      // 再起動で引き継いだ EMERGENCY：ルールは idle（値がまだ無い）で始まるので、idle だけでは
+      // 回復とみなさない。今の値で条件が偽（不明でない）と評価できたときだけ回復（#44）
+      if (emergency && mode_.restored_rules().contains(id)) {
+        if (const auto i = rules_.find(id)) {
+          const auto& rule = rules_.rules().at(*i);
+          if (rules::RuleEngine::eval(rule.when, rule, false, *rule_view_) !=
+              rules::Tri::kFalse) {
+            return std::nullopt;  // unsafe（成立している・不明）
+          }
+        }
+      }
     }
     if (auto change = mode_.approve(std::string{reason})) {
       pending_mode_changes_.push_back(std::move(*change));

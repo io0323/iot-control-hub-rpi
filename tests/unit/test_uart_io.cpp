@@ -64,8 +64,11 @@ TEST(UartIo, ReceivesFramesWritesOutgoingAndReportsDisconnect) {
   pty.close_all();
   msg = next(inbound);
   ASSERT_TRUE(msg && is<gw::core::UartLinkDown>(*msg));
+  // 切れたらバックオフ（1秒）を待ってから開き直す。開けてもすぐ切れるパスで空回りしない
+  std::this_thread::sleep_for(300ms);
   io.stop();
   EXPECT_EQ(io.stats().disconnects, 1U);
+  EXPECT_EQ(io.stats().opens, 1U);
 }
 
 TEST(UartIo, RetriesOpenUntilStopped) {

@@ -72,6 +72,9 @@ class UartIo {
   int wake_write_ = -1;
   std::atomic<bool> stopping_{false};
   std::atomic<bool> reconnect_{false};
+  // uart-io のスレッドだけが触る：次に開くまでの待ち（FR-05）と、切れた直後か
+  std::chrono::milliseconds backoff_{kBackoffMin};
+  bool link_lost_ = false;
   std::thread thread_;
   mutable std::mutex stats_mutex_;
   UartIoStats stats_;

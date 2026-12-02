@@ -2,91 +2,176 @@
 
 作品03（gw-01）：IoT デバイス統合管理・監視システム（C++ × Raspberry Pi）。
 
-- **対応する共通仕様：iot-common-spec v0.2.3**（トピックは `iot/v1/...`）
+作品01（mcu-c-01、UART）と作品02（mcu-cpp-01、MQTT）のデータを集め、生存とデータ品質を見張り、ルールで判断して
+指令を出す。作品04（app-01）からの要求を優先度で調停して指令に変え、結果を返す。履歴は SQLite に残し、
+systemd のもとで自分の状態（CPU 温度・使用率、メモリ、ディスク）も監視する。
+
+- **対応する共通仕様：iot-common-spec v0.2.3**（トピックは `iot/v1/...`）。契約テスト `iotspec-contract --role gw-01` の全チェックに合格
 - 設計：[要件定義・基本設計書](docs/design/01-requirements-basic-design.md)、[詳細設計書](docs/design/02-detailed-design.md)、
-  [未決事項](docs/open-questions.md)
-- 現在のフェーズ：Phase 5（履歴・起動時の復元・gwctl）
+  [未決事項](docs/open-questions.md)、[テスト仕様（要件とテストの対応）](docs/test-spec.md)
+- 現在のフェーズ：Phase 6（systemd・自己監視・障害注入・負荷試験）。次は実機フェーズ
 
-## できること（Phase 1）
+## 構成（スレッドとキュー）
 
-- 作品01（mcu-c-01）と UART（115200bps、COBS＋CRC-16）でつながり、TELEMETRY・EVENT・STATE・ACK を
-  `mcu-c-01` 名義の telemetry・event・state・cmd/ack に変換して MQTT に発行する（iotspec の参照実装と同じ変換。
-  ゴールデン35件で照合）
-- 1秒ごとの HEARTBEAT、STATE 待ちでの GET_STATUS（毎秒1件まで）、3秒途絶えたときの `bridged_by` 付き offline の state
-- gw-01 の state（online、retain）と LWT（offline）。送信制限（発信元×kind ごと、平均毎秒10件・1秒50件）、QoS 1 の確認待ち32件、
-  切断中の保持
-
-## できること（Phase 2）
-
-- MQTT の telemetry・event・state・cmd/ack を購読し、JSON Schema（draft 2020-12、jsoncons）で検証する。不正なものは理由ごとに数えて捨てる
-- デバイス台帳：devices.yaml の静的登録と、state の channels・actuators による自動登録
-- 生存監視：UART は2秒で suspect・3秒で offline、MQTT は LWT・state の offline とチャネルの stale。online ⇔ offline で
-  gw-01 の DEVICE_OFFLINE／DEVICE_ONLINE
-- データ品質：重複（直近1,024個）、欠番、stale、時刻ずれ（CLOCK_SKEW は同一デバイス1時間に1回）、遅延到着、bridged 配下の状態不明
-- 件数は60秒ごとと終了時にログ `event=stats` に出す。Phase 4 から gw-01 の telemetry（unit `count`、60秒ごと。
-  iot-common-spec v0.2.3 #45）でも公開する
-
-## できること（Phase 3）
-
-- 作品04（app-01）の request を requests.yaml の許可リストで判定し、指令（cmd）に変えて request/ack を返す
-  （accepted → done／failed、または rejected）。request_id を1時間覚え、重複には現在の状態を返す
-- 調停：アクチュエーターごとの所有者（safety ＞ manual ＞ auto ＞ schedule、同じ優先度は後勝ち）。奪われた所有者は
-  リースの期限まで待ち、解放・期限切れで引き継ぐ
-- 指令管理：ISSUED → SENT → ACCEPTED → DONE ／ REJECTED・FAILED・TIMED_OUT。ACK を2秒待ち、同じ cmd_id（UART は
-  同じ cmd_ref）で最大3回再送。作品01 へは毎秒1件（再送を優先）・未完了4件まで。expires_at を過ぎた指令は送らない。
-  offline のデバイス宛はその場で FAILED。FAILED・TIMED_OUT で COMMAND_FAILED
-- 契約テスト `iotspec-contract --role gw-01` の全チェックに合格
-
-## できること（Phase 4）
-
-- ルールエンジン（rules.yaml）：条件は all・any・not と、チャネルの最新値・デバイスの生存状態・システムモード・時刻帯
-  （gateway.yaml の timezone）。for（継続時間）、hysteresis、cooldown。状態は idle → pending → active → cooldown
-- 評価は値が更新されたチャネルを参照するルールだけ。加えて for・cooldown の期限と1秒ごとの時刻帯・stale の変化。
-  stale・quality が good でない値は「不明」で、発火せず、active なら新しい指令もリースの更新も止める
-- アクション：command（調停して指令。hold は active の間リースを更新し、解除で release）、set_system_mode、
-  notify（RULE_FIRED の重大度と message）、reconnect（作品03 の UART・MQTT の接続をバックオフを待たずに開き直す）
-- システムモード NORMAL・ALERT・EMERGENCY：SYSTEM_MODE_CHANGED と gw-01 の state の mode。EMERGENCY では
-  schedule の request を拒否し（emergency_mode）、auto のルールの指令を止める。解除は条件の回復＋承認
-  （request の set_mode NORMAL、v0.2.3 #46）。ALERT は ALERT に入れたルールがすべて解除されたら NORMAL に戻る
-- SIGHUP：rules.yaml・devices.yaml・requests.yaml を読み直し、すべて検証に通ったときだけ入れ替える。
-  id と定義が同じルールは状態（hold の指令とリースを含む）を引き継ぐ
-
-## できること（Phase 5）
-
-- 履歴DB（SQLite、WAL、`history.db_path`）：受信・発行したイベント、デバイスの状態、ルールの発火と解除、指令と状態遷移、
-  要求と結果、システムモード、DIAG（uart_diag）。telemetry は保存しない。100件または200msごとの一括書き込み、
-  保持90日（timezone の3時に削除）。書けないときはメモリに最大1万件を保持して再試行し、あふれた分は
-  決めた順に捨てて DATA_DROPPED で知らせる
-- 起動時の復元：未完了の指令を FAILED（restart）で閉じ、直近1時間の request_id を重複判定に使う。
-  EMERGENCY のまま再起動したら EMERGENCY で起動して承認を待つ
-- gwctl（`admin.socket` の UNIX ドメインソケット、1行の JSON）：
-
-  ```sh
-  gwctl devices | rules | stats | reload | approve
-  gwctl cmd mcu-cpp-01 set_actuator id=fan_main level=900 --lease 60   # 優先度 manual
-  gwctl diag mcu-c-01                                                  # GET_DIAG を送り DIAG を表示
-  gwctl --json devices                                                 # 応答の JSON のまま
-  ```
-
-## 使い方
-
-```sh
-iot-gw --config /etc/iot-gw/gateway.yaml [--uart /dev/ttyAMA0]
+```mermaid
+flowchart LR
+  subgraph iot-gw
+    UIO["uart-io<br/>（termios、COBS＋CRC）"]
+    ML["mqtt-loop<br/>（libmosquitto、検証）"]
+    CORE["core<br/>（スレッドなし：step・on_timer）<br/>台帳・生存・品質・ルール・調停・指令"]
+    TX["mqtt-tx<br/>（送信制限・保持・QoS1 の確認）"]
+    HIS["history<br/>（SQLite WAL、一括書き込み）"]
+    ADM["admin<br/>（UNIX ソケット）"]
+    OPS["supervisor<br/>（READY・WATCHDOG・自己監視）"]
+  end
+  MCU1["作品01<br/>mcu-c-01"] <-->|UART| UIO
+  BRK[("Mosquitto")] <--> ML
+  UIO -->|"inbound 4096"| CORE
+  ML -->|"inbound"| CORE
+  ADM -->|"inbound"| CORE
+  OPS -->|"inbound（10秒ごとの計測）"| CORE
+  CORE -->|"uart-out 64"| UIO
+  CORE -->|"mqtt-out 4096"| TX
+  CORE -->|"history 8192"| HIS
+  TX --> BRK
+  OPS -.->|"NOTIFY_SOCKET"| SD["systemd"]
+  CLI["gwctl"] <--> ADM
 ```
 
-設定の例は [config/gateway.yaml](config/gateway.yaml)・[config/devices.yaml](config/devices.yaml)・
-[config/requests.yaml](config/requests.yaml)・[config/rules.yaml](config/rules.yaml)（基本設計 第6章の3つのルール）。MQTT のパスワードは `$CREDENTIALS_DIRECTORY/mqtt_password`（systemd）か
-環境変数 `IOTSPEC_MQTT_PASSWORD`。設定の誤りは理由を表示して終了コード 2。
+- core はどのキューにも try_push だけで入れる（待たない）。入れられなければ数えて捨て、telemetry 以外は DATA_DROPPED で知らせる
+- 受信スレッド（uart-io・mqtt-loop）から core への inbound だけは短く待つ
+- WATCHDOG=1 は supervisor が送る。core のループが WatchdogSec の半分以内に1周しているときだけ
 
-## ビルドとテスト
+## できること
+
+| フェーズ | 内容 |
+| --- | --- |
+| 1 | UART（115200bps、COBS＋CRC-16）を `mcu-c-01` 名義の telemetry・event・state・cmd/ack に変換（ゴールデン35件で参照実装と一致）。gw-01 の state・LWT、送信制限、QoS 1 の確認待ち、切断中の保持 |
+| 2 | MQTT の購読と JSON Schema の検証、デバイス台帳（静的＋state による自動登録）、生存監視、データ品質（重複・欠番・stale・時刻ずれ・遅延） |
+| 3 | 作品04 の request を許可リストで判定して指令に変換、調停（safety ＞ manual ＞ auto ＞ schedule）、指令管理（2秒×3回の再送、TIMED_OUT・FAILED） |
+| 4 | ルールエンジン（all・any・not、for、hysteresis、cooldown、時刻帯、stale は「不明」）、アクション4種、システムモード（NORMAL・ALERT・EMERGENCY）、SIGHUP の再読込 |
+| 5 | 履歴DB（SQLite WAL、90日、書けないときは1万件まで保持）、起動時の復元、gwctl |
+| 6 | systemd（Type=notify、ウォッチドッグ、専用ユーザー、LoadCredential）、自己監視（cpu_temp・cpu_usage・mem_used・disk_used、HOST_RESOURCE_HIGH・NORMAL）、障害注入、負荷試験 |
+
+gwctl（`admin.socket` の UNIX ドメインソケット）：
 
 ```sh
-make test                 # 手元でビルドと ctest（単体＋ゴールデン）
-make IN_DOCKER=1 test     # Debian bookworm・GCC 12 のコンテナで
-make PRESET=tsan IN_DOCKER=1 test
-make tables lint contract # 対応表の照合・clang-format／clang-tidy・契約テスト（コンテナ）
-make integration coverage # 結合テスト（代役・作品02 のホスト版）・core の行カバレッジ（コンテナ）
+gwctl devices | rules | stats | reload | approve
+gwctl cmd mcu-cpp-01 set_actuator id=fan_main level=900 --lease 60   # 優先度 manual
+gwctl diag mcu-c-01                                                  # GET_DIAG を送り DIAG を表示
+gwctl --json devices                                                 # 応答の JSON のまま
 ```
 
-依存：libmosquitto、yaml-cpp、nlohmann/json、spdlog（無ければ FetchContent）、GoogleTest（FetchContent）。
-一覧は [scripts/deps-apt.txt](scripts/deps-apt.txt) と [Brewfile](Brewfile)。
+## 動かし方
+
+### 開発（macOS・Linux の手元）
+
+```sh
+make test                 # ビルドと ctest（単体＋ゴールデン）。PRESET=asan-ubsan・tsan も
+iot-gw --config config/gateway.yaml [--uart /dev/ttyUSB0]
+```
+
+依存：libmosquitto、yaml-cpp、nlohmann/json、spdlog（無ければ FetchContent）、GoogleTest・SQLite（FetchContent）。
+一覧は [scripts/deps-apt.txt](scripts/deps-apt.txt) と [Brewfile](Brewfile)。macOS で Xcode のライセンスが未同意なら
+`DEVELOPER_DIR=/Library/Developer/CommandLineTools` を付ける。
+
+設定の例は [config/](config/)（gateway・devices・requests・rules）。MQTT のパスワードは `$CREDENTIALS_DIRECTORY/mqtt_password`
+（systemd）か環境変数 `IOTSPEC_MQTT_PASSWORD`。設定の誤りは理由を表示して終了コード 2。
+
+### コンテナ（Debian bookworm・GCC 12。CI と同じ）
+
+```sh
+make IN_DOCKER=1 test     # ビルドと ctest
+make lint tables          # clang-format／clang-tidy、対応表の照合
+make contract             # 契約テスト（Mosquitto を起動）
+make integration          # 結合テスト（iotspec-sim の代役・作品02 のホスト版）
+make coverage             # core の行カバレッジ（80% 以上）
+make fault                # 障害注入（pytest）
+make fault-systemd        # 障害注入（systemd を PID 1 で動かすコンテナ、本番と同じユニット）
+make load                 # 負荷試験（LOAD_SECONDS=300 が既定。1時間版は LOAD_SECONDS=3600）
+```
+
+### 実機（Raspberry Pi OS、未確認：実機フェーズで行う）
+
+```sh
+cmake --preset release -B build/release && cmake --build build/release
+sudo scripts/install.sh build/release
+sudo install -m 0600 /dev/stdin /etc/iot-gw/credentials/mqtt_password <<< 'gw-01 のパスワード'
+sudoedit /etc/iot-gw/gateway.yaml     # mqtt.host、uart.path（/dev/ttyAMA0）、timezone
+sudo systemctl start iot-gw
+systemctl status iot-gw; journalctl -u iot-gw -f
+```
+
+[scripts/install.sh](scripts/install.sh) が入れるもの：
+
+- `/usr/local/bin/iot-gw`・`gwctl`
+- [deploy/systemd/iot-gw.service](deploy/systemd/iot-gw.service)：基本設計 第8章のユニットに、RuntimeDirectory と StateDirectory を足したもの
+- sysusers（ユーザー iotgw、補助グループ dialout）と tmpfiles（`/etc/iot-gw`、`credentials` は 0700）
+- [deploy/etc/iot-gw/](deploy/etc/iot-gw/) の設定の例（既にあれば上書きしない）
+
+管理ソケットは `/run/iot-gw/gwctl.sock`、履歴DB は `/var/lib/iot-gw/history.db`。
+
+## 障害注入の結果
+
+基本設計 第8章「障害と対応」の全項目。`make fault`（pytest、[tests/fault](tests/fault)）と `make fault-systemd`
+（[scripts/fault-systemd.sh](scripts/fault-systemd.sh)）。手元（Docker Desktop、aarch64）で計測。
+
+| 障害 | 注入のしかた | 期待する対応（第8章） | 結果 |
+| --- | --- | --- | --- |
+| ブローカー停止 | iot-gw と Mosquitto の間の TCP の中継を12秒止める（[#52](docs/open-questions.md)） | 指数バックオフで再接続。その間も UART の判定と指令は継続。復帰時に state を再公開し、購読をやり直す | 合格：停止中も mcu-c-01 へのリース更新が DONE、停止中の cmd/ack は保持して復帰後に届く、作品01 は UPSTREAM_LOST を出さない |
+| UART の抜き差し | pty を閉じてデバイスファイルを消し、3秒後に新しい pty を張る | ポートを閉じて周期的に再オープン。mcu-c-01 を offline にして event | 合格：DEVICE_OFFLINE と `bridged_by` 付きの offline の state、挿し直しで DEVICE_ONLINE |
+| デバイス無応答 | mcu-cpp-01 が ACK を返さない → offline の state | ACK タイムアウトで失敗。offline のデバイス宛の新規指令は即失敗 | 合格：2秒×4回で COMMAND_FAILED（timeout）、offline 後の要求は2秒以内に rejected（target_offline） |
+| 不正・破損メッセージ | 不正な JSON・スキーマ違反60件、CRC の合わないフレーム20件 | 破棄してカウンタ加算。同一送信元から大量ならログを抑制 | 合格：mqtt_rejected ≥ 60、uart_discarded ≥ 20、同じ送信元のログは2行以下、正しいフレームは変換し続ける |
+| キュー満杯 | キューを小さくして（inbound 16・mqtt-out 8・history 8）ルールを400回発火・解除 | telemetry は破棄、重要メッセージは待機。破棄数を公開 | 合格：破棄数を gwctl stats と DATA_DROPPED（[#54](docs/open-questions.md)）で公開、制御は止まらない |
+| 起動（NFR-06・07） | systemctl start（Type=notify、ProtectSystem=strict） | 3秒以内に READY=1。専用ユーザー iotgw・補助グループ dialout | 合格：103ms、user=iotgw |
+| 管理ソケット（FR-15） | RuntimeDirectory の /run/iot-gw/gwctl.sock に gwctl | 応答する | 合格 |
+| 異常終了（NFR-04） | kill -KILL（MainPID） | Restart=on-failure で5秒以内に起動し直し、直前に確定した履歴が残る | 合格：2065ms で再起動、requests 1→1 行 |
+| 異常終了後の復元 | 再起動のログ | 未完了の指令を restart で閉じ、直近の要求を読み込む | 合格 |
+| ハングアップ | kill -STOP（MainPID） | WATCHDOG=1 が途絶え、systemd が止めて起動し直す | 合格：12240ms で再起動（WatchdogSec=10s） |
+| DB 書き込み失敗・ディスク満杯 | StateDirectory の tmpfs を dd で埋める | 書けない間はメモリに保持（最大1万件）して再試行し、制御は止めない。空いたら書き込む | 合格：失敗 3 回、保持 5 件 → 0 件 |
+| 再読込（FR-07） | systemctl reload（SIGHUP） | 3つの設定を読み直して入れ替える | 合格 |
+| 正常終了 | systemctl stop（SIGTERM） | STOPPING=1、履歴と mqtt-out を送り切って終わる | 合格 |
+
+DB 書き込み失敗の「ALERTへ」は未決（[open-questions #59](docs/open-questions.md)）。いまは保持・再試行・DATA_DROPPED・
+復旧後の履歴の欠けの記録まで。
+
+## 負荷試験の結果
+
+[tools/loadgen](tools/loadgen) が load-01〜load-40 の名義で telemetry を送り、[tests/load](tests/load) が iot-gw のログ
+（`event=mqtt_in msg_id` → `event=rule_fired trigger_msg_id` → `event=cmd_issued cmd_id` → `event=mqtt_out kind=cmd`）から
+受信から指令送信までの延滞を求める（NFR-08 の ID で結ぶ）。release ビルド、手元（Docker Desktop、aarch64）。
+
+5分版（CI の PR と同じ長さ）：
+
+| 要件 | 条件 | 結果 | 基準 |
+| --- | --- | --- | --- |
+| NFR-01 応答性 | 毎秒100件・60秒、指令 300 件 | p50 1.0ms・p95 2.0ms・**p99 6.0ms**・最大 10.0ms | p99 ≤ 100ms |
+| NFR-02 処理量 | 毎秒200件・300秒（実績 毎秒199.3件、60000 件） | キューの破棄・追い出し **0 件**（p99 3.0ms） | 0 件 |
+| NFR-03 資源（PC の参考値） | 毎秒100件 | RSS 最大 11.4MB・CPU 2.4% | Raspberry Pi 5 で RSS 64MB・CPU 10% 以内（実機フェーズ） |
+| NFR-03 資源（PC の参考値） | 毎秒200件 | RSS 最大 14.8MB・CPU 4.4% | 同上 |
+
+1時間版（NFR-02、手元）：計測中（結果は追って載せる）
+
+キューの容量（Q6）は第3章の値のまま（inbound 4096・mqtt-out 4096・history 8192・切断中の保持 2000）。
+毎秒200件でも破棄は0件で、変える理由がない（[open-questions #6](docs/open-questions.md)）。
+
+## 受け入れ基準（基本設計 第8章）
+
+| 基準 | 状態 | 根拠 |
+| --- | --- | --- |
+| FR-01〜14 がテスト仕様書に紐付き、結合テストで合格している | 済 | [docs/test-spec.md](docs/test-spec.md)、CI の integration・fault-injection |
+| 障害注入の全項目で復旧を確認し、結果を公開している | 済（DB 書き込み失敗の「ALERTへ」だけ未決：[open-questions #59](docs/open-questions.md)） | 上の「障害注入の結果」、CI の fault-injection |
+| サニタイザとカバレッジ（NFR-05・09）、aarch64 ビルド（NFR-10）を CI で確認できる | 済 | CI の sanitizers（asan-ubsan・tsan）・coverage・arm64 |
+| `iotspec-contract --role gw-01` の全チェックが合格し、CI でも実行されている | 済（v0.2.3） | CI の contract |
+| `uart/golden/` の全件で C++ の変換結果が期待エンベロープと一致する | 済（35件） | tests/golden、CI の build-test ほか |
+| DIAG を MQTT に流さず履歴に残し、`gwctl diag mcu-c-01` で表示できる | 済 | integration/test_history_gwctl.py: test_gwctl_diag_shows_mcu_c_01_diag_not_on_mqtt |
+
+## 実機フェーズで残っていること
+
+- Raspberry Pi 5 に入れて動かす（`scripts/install.sh` とユニット。コンテナの systemd では確かめた）。Raspberry Pi OS の版と
+  コンパイラの下限を決める（Q8、[open-questions #8](docs/open-questions.md)）
+- 作品01 を実際の UART（`/dev/ttyAMA0`、dialout）でつなぐ。今の確認は pty と iotspec-sim
+- NFR-03（RSS 64MB、CPU 10%）の判定と、NFR-01・02 の実機での値。上の表は PC（コンテナ）での参考値
+- 自己監視の cpu_temp（`/sys/class/thermal/thermal_zone0/temp`）を実機で確かめる。コンテナでは読めず quality fault になる
+- しきい値（gateway.yaml の sysmon）とキューの容量（Q6）を実機の値で見直す
+- 第8章「DB 書き込み失敗 → ALERT」の扱い（[open-questions #59](docs/open-questions.md)、io の判断待ち）

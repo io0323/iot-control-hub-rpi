@@ -12,8 +12,14 @@ IOTSPEC_DIR_REL := .iotspec/$(IOTSPEC_REF)
 IOTSPEC_DIR := $(CURDIR)/$(IOTSPEC_DIR_REL)
 PLATFORM := $(shell uname -s | tr A-Z a-z)-$(shell uname -m)
 BUILD_DIR ?= build/$(PLATFORM)-$(PRESET)
-COMPOSE := IOTSPEC_REF=$(IOTSPEC_REF) IOTSPEC_DIR=$(IOTSPEC_DIR) IOTSPEC_DIR_REL=$(IOTSPEC_DIR_REL) \
-           GW_UID=$(shell id -u) GW_GID=$(shell id -g) \
+# Mosquitto の設定（パスワード・ACL）。負荷試験だけ load-01〜 を足したもの（open-questions #51）
+MOSQUITTO_DIR ?= $(IOTSPEC_DIR)/deploy/mosquitto
+LOAD_MOSQUITTO_DIR := $(CURDIR)/build/mosquitto-load
+LOAD_USERS ?= 40
+# 負荷試験の NFR-02 の長さ（秒）。CI の PR は300秒、週次・手動と手元の1時間版は3600
+LOAD_SECONDS ?= 300
+COMPOSE = IOTSPEC_REF=$(IOTSPEC_REF) IOTSPEC_DIR=$(IOTSPEC_DIR) IOTSPEC_DIR_REL=$(IOTSPEC_DIR_REL) \
+           MOSQUITTO_DIR=$(MOSQUITTO_DIR) GW_UID=$(shell id -u) GW_GID=$(shell id -g) \
            docker compose -p iot-gw -f deploy/docker-compose.yml
 # 空なら --role gw-01 の全チェック（Phase 3 から）。一部だけ流すときは make contract CONTRACT_CHECKS="schema"
 CONTRACT_CHECKS ?=
@@ -27,7 +33,8 @@ WORK02_DIR := .work02/$(WORK02_REF)
 WORK02_BUILD := build/work02-$(PLATFORM)
 COVERAGE_MIN ?= 80
 
-.PHONY: build test golden tables lint format contract integration coverage work02 work02-src spec image clean
+.PHONY: build test golden tables lint format contract integration coverage work02 work02-src spec image clean \
+        fault fault-systemd load
 
 ifeq ($(IN_DOCKER):$(GW_IN_CONTAINER),1:)
 # ---- ホストからコンテナに入って同じターゲットを実行する
@@ -63,6 +70,17 @@ integration: build work02
 	GW_BIN=$(BUILD_DIR)/bin/iot-gw MCU_CPP_01_BIN=$(WORK02_BUILD)/mcu_cpp_01 \
 	  $(IOTSPEC_PYTHON) -m pytest -v tests/integration --junitxml=integration.xml
 
+# 障害注入（pytest、tests/fault）：systemd を使わない項目（ブローカー停止・UART の抜き差し・無応答・
+# 不正と破損・キュー満杯）。systemd を使う項目はホストの make fault-systemd
+fault: build
+	GW_BIN=$(BUILD_DIR)/bin/iot-gw $(IOTSPEC_PYTHON) -m pytest -v tests/fault --junitxml=fault.xml
+
+# 負荷試験（pytest、tests/load。release でビルド）：NFR-01・02・03
+load:
+	$(MAKE) build PRESET=release
+	GW_BIN=build/$(PLATFORM)-release/bin/iot-gw LOAD_SECONDS=$(LOAD_SECONDS) LOAD_USERS=$(LOAD_USERS) \
+	  $(IOTSPEC_PYTHON) -m pytest -v -s tests/load --junitxml=load.xml
+
 work02: $(WORK02_BUILD)/mcu_cpp_01
 $(WORK02_BUILD)/mcu_cpp_01: $(WORK02_DIR)/.done
 	cmake -S $(WORK02_DIR) -B $(WORK02_BUILD) -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=OFF
@@ -93,6 +111,31 @@ contract: spec image
 	$(COMPOSE) up -d mosquitto
 	$(COMPOSE) run --rm dev make contract PRESET=$(PRESET) IOTSPEC_REF=$(IOTSPEC_REF) CONTRACT_JUNIT=$(CONTRACT_JUNIT); \
 	  status=$$?; $(COMPOSE) down; exit $$status
+
+fault: spec image
+	cd $(IOTSPEC_DIR) && IOTSPEC_MQTT_PASSWORD=$${IOTSPEC_MQTT_PASSWORD:-iotspec-dev} deploy/mosquitto/gen_passwd.sh
+	$(COMPOSE) up -d mosquitto
+	$(COMPOSE) run --rm dev make fault PRESET=$(PRESET) IOTSPEC_REF=$(IOTSPEC_REF); \
+	  status=$$?; $(COMPOSE) down; exit $$status
+
+# systemd を PID 1 で動かすコンテナで、本番と同じユニットを使う障害注入（open-questions #57）
+fault-systemd: spec image
+	$(MAKE) IN_DOCKER=1 PRESET=release build
+	docker build -q -f deploy/Dockerfile.systemd --build-arg IOTSPEC_REF=$(IOTSPEC_REF) \
+	  -t iot-gw-systemd:$(IOTSPEC_REF) deploy
+	cd $(IOTSPEC_DIR) && IOTSPEC_MQTT_PASSWORD=$${IOTSPEC_MQTT_PASSWORD:-iotspec-dev} deploy/mosquitto/gen_passwd.sh
+	$(COMPOSE) up -d mosquitto
+	SYSTEMD_IMAGE=iot-gw-systemd:$(IOTSPEC_REF) NETWORK=iot-gw_default scripts/fault-systemd.sh \
+	  build/linux-$$(docker run --rm iot-gw-dev:$(IOTSPEC_REF) uname -m)-release build/fault-systemd.md; \
+	  status=$$?; $(COMPOSE) down; exit $$status
+
+# 負荷試験：共通仕様の Mosquitto の設定に load-01〜load-$(LOAD_USERS) のユーザーを足して使う（#51）
+load: MOSQUITTO_DIR := $(LOAD_MOSQUITTO_DIR)
+load: spec image
+	scripts/gen-load-passwd.sh $(IOTSPEC_DIR)/deploy/mosquitto $(LOAD_MOSQUITTO_DIR) $(LOAD_USERS)
+	$(COMPOSE) up -d mosquitto
+	$(COMPOSE) run --rm dev make load IOTSPEC_REF=$(IOTSPEC_REF) LOAD_SECONDS=$(LOAD_SECONDS) \
+	  LOAD_USERS=$(LOAD_USERS); status=$$?; $(COMPOSE) down; exit $$status
 endif
 
 format:

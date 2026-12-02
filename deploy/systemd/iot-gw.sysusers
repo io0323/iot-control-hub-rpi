@@ -1,0 +1,4 @@
+# /usr/lib/sysusers.d/iot-gw.conf：専用ユーザー iotgw（NFR-07）。UART のために dialout に入れる。
+# gwctl を使う人は iotgw のグループに入れる（ソケットは 0660）
+u iotgw - "IoT Gateway (gw-01)" /var/lib/iot-gw /usr/sbin/nologin
+m iotgw dialout

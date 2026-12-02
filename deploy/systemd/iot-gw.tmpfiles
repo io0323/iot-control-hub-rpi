@@ -1,0 +1,4 @@
+# /usr/lib/tmpfiles.d/iot-gw.conf：設定と資格情報のディレクトリ。/var/lib/iot-gw と /run/iot-gw は
+# ユニットの StateDirectory・RuntimeDirectory が作る
+d /etc/iot-gw             0755 root root -
+d /etc/iot-gw/credentials 0700 root root -

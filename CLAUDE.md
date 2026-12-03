@@ -52,5 +52,6 @@ Phase 6（systemd・自己監視・障害注入・負荷試験）まで済み。
   `event=mqtt_out kind=cmd cmd_id`。負荷試験がこの形で延滞を求めるので、変えるなら tests/load も直す
 - Docker：このリポジトリのイメージ・ビルドキャッシュ以外（ほかのプロジェクトのイメージ・ボリューム）には触らない
 - 各フェーズは main から `phase-N/<名前>` を切り、完了条件のコマンドと CI 全ジョブが通ってから PR にする。マージは io が行う
+- io がマージしたことを確かめた作業ブランチは、確認なしで削除してよい（ローカルとリモート）。main とマージされていないブランチは対象外
 - タグを付けるときは先に CMake の VERSION をそろえる（CI が scripts/check-version-tag.sh で確かめる）
 - フェーズのプロンプトは `docs/prompts/phase-N.md` に写しを置く

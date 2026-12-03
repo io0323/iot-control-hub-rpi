@@ -180,6 +180,10 @@ void HistoryWorker::run() {
     if (const auto drops = batcher_.take_new_drops(); drops > 0 && on_dropped_) {
       on_dropped_(drops);
     }
+    if (const bool failing = batcher_.failing();
+        failing != reported_failing_ && on_health_ && on_health_(failing)) {
+      reported_failing_ = failing;
+    }
     {
       const std::lock_guard lock(stats_mutex_);
       const auto purged = stats_.purged;

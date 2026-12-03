@@ -79,6 +79,9 @@ class HistoryWorker {
                 const core::IClock& clock, std::function<int(core::SystemTime)> utc_offset,
                 std::function<void(std::uint64_t)> on_dropped, std::string initial_mode);
 
+  // 書き込みの失敗と回復の変わり目を知らせる（core が ALERT に入る・戻る。#59）。run の前に設定する。
+  // false を返したら（inbound が満杯）、届くまで1秒以内の間隔で知らせ直す
+  void on_health(std::function<bool(bool failing)> handler) { on_health_ = std::move(handler); }
   // キューが閉じられて空になるまで書く（スレッドの本体）
   void run();
   [[nodiscard]] HistoryStats stats() const;
@@ -89,6 +92,8 @@ class HistoryWorker {
   const core::IClock& clock_;
   std::function<int(core::SystemTime)> utc_offset_;
   std::function<void(std::uint64_t)> on_dropped_;
+  std::function<bool(bool)> on_health_;
+  bool reported_failing_ = false;
   HistoryBatcher batcher_;
   mutable std::mutex stats_mutex_;
   HistoryStats stats_;

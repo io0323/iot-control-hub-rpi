@@ -90,6 +90,8 @@ Outputs Core::step(const Inbound& msg) {
           on_admin(m, out);
         } else if constexpr (std::is_same_v<T, SysmonSample>) {
           on_sysmon(m, out);
+        } else if constexpr (std::is_same_v<T, HistoryHealth>) {
+          on_history_health(m, out);
         } else if constexpr (std::is_same_v<T, HistoryDropped>) {
           // 履歴を捨てた件数を知らせる（基本設計 第8章、共通仕様 第6章 DATA_DROPPED）
           publish_gw_event("DATA_DROPPED", "warning",

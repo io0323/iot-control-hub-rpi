@@ -425,6 +425,101 @@ rules:
             (Json{{"from", "ALERT"}, {"to", "NORMAL"}, {"reason", "cpp-down"}}));
 }
 
+constexpr auto kAlertAndEmergency = R"(
+rules:
+  - id: cpp-down
+    priority: auto
+    when: {device: mcu-cpp-01, status: offline}
+    then:
+      - {action: set_system_mode, mode: ALERT}
+  - id: heat
+    priority: safety
+    when: {device: mcu-cpp-01, channel: temp_air, op: ">=", value: 35.0}
+    then:
+      - {action: set_system_mode, mode: EMERGENCY}
+)";
+
+TEST_F(CoreRulesTest, HistoryFailureEntersAlertAndRecoveryReturnsToNormal) {
+  boot(kAlertAndEmergency);
+  auto out = take(core->step(gw::core::HistoryHealth{true}));
+  auto e = events(out, "SYSTEM_MODE_CHANGED");
+  ASSERT_EQ(e.size(), 1U);
+  EXPECT_EQ(e[0]["severity"], "warning");
+  EXPECT_EQ(e[0]["detail"],
+            (Json{{"from", "NORMAL"}, {"to", "ALERT"}, {"reason", "history_write_failed"}}));
+  EXPECT_EQ(gw_mode(out), "ALERT");
+  // 同じ知らせがもう一度来ても変わらない。失敗中の承認は unsafe（#60）
+  EXPECT_TRUE(
+      events(take(core->step(gw::core::HistoryHealth{true})), "SYSTEM_MODE_CHANGED").empty());
+  EXPECT_EQ(acks(approve())[0]["reason"], "unsafe");
+  out = take(core->step(gw::core::HistoryHealth{false}));
+  e = events(out, "SYSTEM_MODE_CHANGED");
+  ASSERT_EQ(e.size(), 1U);
+  EXPECT_EQ(e[0]["severity"], "info");
+  EXPECT_EQ(e[0]["detail"],
+            (Json{{"from", "ALERT"}, {"to", "NORMAL"}, {"reason", "history_write_recovered"}}));
+  EXPECT_EQ(gw_mode(out), "NORMAL");
+  EXPECT_TRUE(
+      events(take(core->step(gw::core::HistoryHealth{false})), "SYSTEM_MODE_CHANGED").empty());
+}
+
+TEST_F(CoreRulesTest, HistoryRecoveryStaysInAlertWhileARuleHoldsIt) {
+  boot(kAlertAndEmergency);
+  (void)take(core->step(gw::core::HistoryHealth{true}));
+  EXPECT_TRUE(events(cpp_state("offline"), "SYSTEM_MODE_CHANGED").empty());  // すでに ALERT
+  EXPECT_TRUE(
+      events(take(core->step(gw::core::HistoryHealth{false})), "SYSTEM_MODE_CHANGED").empty());
+  EXPECT_EQ(core->system_mode().mode(), "ALERT");
+  const auto e = events(cpp_state("online"), "SYSTEM_MODE_CHANGED");  // ルールの解除で戻る（#29）
+  ASSERT_EQ(e.size(), 1U);
+  EXPECT_EQ(e[0]["detail"]["reason"], "cpp-down");
+  EXPECT_EQ(core->system_mode().mode(), "NORMAL");
+}
+
+TEST_F(CoreRulesTest, RuleClearStaysInAlertWhileHistoryIsFailing) {
+  boot(kAlertAndEmergency);
+  (void)cpp_state("offline");
+  EXPECT_TRUE(
+      events(take(core->step(gw::core::HistoryHealth{true})), "SYSTEM_MODE_CHANGED").empty());
+  EXPECT_TRUE(events(cpp_state("online"), "SYSTEM_MODE_CHANGED").empty());  // #60
+  EXPECT_EQ(core->system_mode().mode(), "ALERT");
+  const auto e = events(take(core->step(gw::core::HistoryHealth{false})), "SYSTEM_MODE_CHANGED");
+  ASSERT_EQ(e.size(), 1U);
+  EXPECT_EQ(e[0]["detail"]["reason"], "history_write_recovered");
+}
+
+TEST_F(CoreRulesTest, HistoryFailureDoesNotLowerEmergencyAndAlertFollowsApproval) {
+  boot(kAlertAndEmergency);
+  (void)temp(36.0);
+  ASSERT_EQ(core->system_mode().mode(), "EMERGENCY");
+  EXPECT_TRUE(
+      events(take(core->step(gw::core::HistoryHealth{true})), "SYSTEM_MODE_CHANGED").empty());
+  EXPECT_EQ(core->system_mode().mode(), "EMERGENCY");
+  (void)temp(20.0);
+  // まだ書けないまま承認：NORMAL に戻り、続けて ALERT（#60。ルールの #36 と同じ）
+  auto e = events(approve(), "SYSTEM_MODE_CHANGED");
+  ASSERT_EQ(e.size(), 2U);
+  EXPECT_EQ(e[0]["detail"]["to"], "NORMAL");
+  EXPECT_EQ(e[1]["detail"],
+            (Json{{"from", "NORMAL"}, {"to", "ALERT"}, {"reason", "history_write_failed"}}));
+  // EMERGENCY の間に回復していれば、承認で NORMAL のまま
+  (void)temp(36.0);
+  EXPECT_TRUE(
+      events(take(core->step(gw::core::HistoryHealth{false})), "SYSTEM_MODE_CHANGED").empty());
+  EXPECT_EQ(core->system_mode().mode(), "EMERGENCY");
+  (void)temp(20.0);
+  e = events(approve(), "SYSTEM_MODE_CHANGED");
+  ASSERT_EQ(e.size(), 1U);
+  EXPECT_EQ(core->system_mode().mode(), "NORMAL");
+}
+
+TEST_F(CoreRulesTest, QueueOverflowDoesNotEnterAlert) {
+  boot(kAlertAndEmergency);
+  const auto out = take(core->step(gw::core::HistoryDropped{5, "history_queue"}));
+  EXPECT_EQ(events(out, "DATA_DROPPED").size(), 1U);
+  EXPECT_EQ(core->system_mode().mode(), "NORMAL");
+}
+
 TEST_F(CoreRulesTest, ManualReleaseSilencesTheRuleUntilItFiresAgain) {
   boot(kCoolNow);
   auto out = temp(31.0);

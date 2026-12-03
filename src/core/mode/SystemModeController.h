@@ -3,6 +3,8 @@
 //
 // - ルールの set_system_mode：ALERT は NORMAL からだけ上げる。EMERGENCY はどこからでも入る
 // - ALERT → NORMAL：ALERT に入れたルールがすべて active でなくなったら自動で戻る（open-questions #29）
+// - 履歴の書き込みの失敗：NORMAL なら ALERT に入る。回復し、ALERT に入れたルールも active でなければ
+//   NORMAL に戻る（共通仕様 v0.2.4 #49、open-questions #59・#60）
 // - EMERGENCY → NORMAL：条件の回復（EMERGENCY に入れたルールがすべて idle）＋承認（#46）
 // - 影響：EMERGENCY では schedule の request を拒否し（emergency_mode）、auto・schedule のルールの
 //   指令を止める（#34）。ALERT は通知の強化だけ（#28）
@@ -12,6 +14,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "core/command/Priority.h"
 
@@ -22,6 +25,8 @@ inline constexpr std::string_view kAlert = "ALERT";
 inline constexpr std::string_view kEmergency = "EMERGENCY";
 inline constexpr std::string_view kApprovedByRequest = "approved_by_request";  // #48
 inline constexpr std::string_view kApprovedByGwctl = "approved_by_gwctl";
+inline constexpr std::string_view kHistoryWriteFailed = "history_write_failed";  // v0.2.4 #49
+inline constexpr std::string_view kHistoryWriteRecovered = "history_write_recovered";
 
 // SYSTEM_MODE_CHANGED の内容（#48：重大度は遷移先で決める）
 struct ModeChange {
@@ -46,17 +51,23 @@ class SystemModeController {
   template <typename StillActive>
   [[nodiscard]] std::optional<ModeChange> rule_cleared(const std::string& rule_id,
                                                        const StillActive& still_active) {
-    if (mode_ != kAlert || !alert_rules_.contains(rule_id)) {
+    if (!alert_rules_.contains(rule_id)) {
       return std::nullopt;
     }
-    for (const auto& id : alert_rules_) {
-      if (still_active(id)) {
-        return std::nullopt;
-      }
-    }
-    alert_rules_.clear();
-    return change(std::string{kNormal}, rule_id);
+    return leave_alert(rule_id, still_active);
   }
+  // 履歴の書き込みが失敗した：NORMAL からだけ ALERT に入る（EMERGENCY は下げない）。失敗中は覚えておく
+  [[nodiscard]] std::optional<ModeChange> history_failed();
+  // 書き込みが回復した：ALERT に入れたルールも active でなければ NORMAL に戻す
+  template <typename StillActive>
+  [[nodiscard]] std::optional<ModeChange> history_recovered(const StillActive& still_active) {
+    if (!history_failing_) {
+      return std::nullopt;
+    }
+    history_failing_ = false;
+    return leave_alert(std::string{kHistoryWriteRecovered}, still_active);
+  }
+  [[nodiscard]] bool history_failing() const { return history_failing_; }
   // 承認（#46）：NORMAL に戻す。recovered は Core が判定する（今のモードに入れたルールの状態）
   [[nodiscard]] std::optional<ModeChange> approve(std::string reason);
 
@@ -83,12 +94,28 @@ class SystemModeController {
   }
 
  private:
+  // ALERT の理由（active なルール・履歴の書き込みの失敗）がどれも残っていなければ NORMAL に戻す
+  template <typename StillActive>
+  [[nodiscard]] std::optional<ModeChange> leave_alert(std::string reason,
+                                                      const StillActive& still_active) {
+    if (mode_ != kAlert || history_failing_) {
+      return std::nullopt;
+    }
+    for (const auto& id : alert_rules_) {
+      if (still_active(id)) {
+        return std::nullopt;
+      }
+    }
+    alert_rules_.clear();
+    return change(std::string{kNormal}, std::move(reason));
+  }
   [[nodiscard]] ModeChange change(std::string to, std::string reason);
 
   std::string mode_{kNormal};
   std::set<std::string> alert_rules_;
   std::set<std::string> emergency_rules_;
   std::set<std::string> restored_rules_;
+  bool history_failing_ = false;
 };
 
 }  // namespace gw::core::mode

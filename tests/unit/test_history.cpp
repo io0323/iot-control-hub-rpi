@@ -5,7 +5,9 @@
 
 #include <sqlite3.h>
 
+#include <atomic>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -436,6 +438,50 @@ TEST(HistoryWorker, NextDailyPurgeAtThreeLocal) {
             "2026-11-27T18:00:00.000Z");
   EXPECT_EQ(gw::core::format_ts(gw::adapters::next_daily(at("2026-11-26T03:00:00.000Z"), 3, 0)),
             "2026-11-27T03:00:00.000Z");
+}
+
+TEST(HistoryWorker, ReportsFailureAndRecoveryUntilAccepted) {
+  // 変わり目だけを知らせ、受け取られなければ（inbound が満杯）受け取られるまで知らせ直す
+  class Sink final : public gw::adapters::IHistorySink {
+   public:
+    void write(const std::vector<h::HistoryRecord>& /*records*/) override {
+      if (fail) {
+        throw std::runtime_error("disk full");
+      }
+    }
+    std::uint64_t purge(std::int64_t /*before_ms*/) override { return 0; }
+    std::atomic<bool> fail{true};
+  };
+  Sink sink;
+  gw::core::BoundedQueue<h::HistoryRecord> queue(16);
+  gw::core::SystemClock clock;
+  gw::adapters::HistoryWorker worker(
+      sink, queue, clock, [](gw::core::SystemTime) { return 0; }, [](std::uint64_t) {}, "NORMAL");
+  std::mutex m;
+  std::vector<bool> calls;
+  worker.on_health([&](bool failing) {
+    const std::lock_guard lock(m);
+    calls.push_back(failing);
+    if (calls.size() == 1) {
+      return false;  // 1回目は受け取れない
+    }
+    sink.fail = false;  // 受け取ったら直す：次の再試行で回復する
+    return true;
+  });
+  std::thread t([&] { worker.run(); });
+  ASSERT_TRUE(queue.push(event("a", "info")));
+  for (int i = 0; i < 500; ++i) {
+    {
+      const std::lock_guard lock(m);
+      if (calls.size() >= 3) {
+        break;
+      }
+    }
+    std::this_thread::sleep_for(Millis{10});
+  }
+  queue.close();
+  t.join();
+  EXPECT_EQ(calls, (std::vector<bool>{true, true, false}));
 }
 
 TEST(HistoryWorker, WritesEverythingAndStopsWhenTheQueueCloses) {

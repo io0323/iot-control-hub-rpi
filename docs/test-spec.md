@@ -1,6 +1,6 @@
 # テスト仕様（要件とテストの対応）
 
-要件定義・基本設計書の FR-01〜15 と NFR-01〜10 を、確かめるテストに紐付けた表（Phase 6 時点）。
+要件定義・基本設計書の FR-01〜15 と NFR-01〜10 を、確かめるテストに紐付けた表（Phase 6b 時点）。
 テストの種類と動かし方：
 
 | 種類 | 置き場所 | コマンド | CI のジョブ |
@@ -31,7 +31,7 @@
 | FR-09 | 指令管理（状態遷移・2秒×3回の再送・リース更新） | unit/test_command_manager.cpp: CommandManagerTest.*<br>unit/test_core_rules.cpp: CoreRulesTest.CoolingFiresAfterTenSecondsHoldsRenewsAndReleases、StaleStopsRenewalAndFreshValueResumes<br>integration/test_command_request.py: test_request_flow_rejection_and_unresponsive_device<br>integration/test_rules_mode.py: test_stale_value_stops_lease_renewal<br>fault/test_faults.py: test_unresponsive_device_times_out_then_offline_fails_immediately |
 | FR-10 | 要求の受付（許可リスト・優先度・結果の返信） | unit/test_core_requests.cpp: CoreRequestTest.*（13件）<br>unit/test_config.cpp: RequestsConfig.*<br>integration/test_command_request.py: test_app_request_reaches_mcu_c_01_fan_and_returns_done、test_set_actuator_and_release_on_mcu_cpp_01<br>integration/test_history_gwctl.py: test_request_id_is_remembered_across_restart<br>契約テスト（request → request/ack） |
 | FR-11 | 調停（safety ＞ manual ＞ auto ＞ schedule） | unit/test_arbiter.cpp: Arbiter.*（9件、16通りの組み合わせを含む）<br>unit/test_core_requests.cpp: CoreRequestTest.LowerPriorityIsRejected、ReleaseHandsOverToTheWaitingSchedule、LeaseExpiryHandsOverWithoutRelease<br>unit/test_core_rules.cpp: CoreRulesTest.RenewalDoesNotOverwriteHigherPriorityControl<br>integration/test_history_gwctl.py: test_gwctl_cmd_beats_the_auto_rule |
-| FR-12 | システムモード | unit/test_core_rules.cpp: CoreRulesTest.EmergencyRejectsScheduleAndNeedsRecoveryAndApproval、AutoRulesStopInEmergencyAndResumeAfterApproval、AlertReturnsToNormalWhenItsRuleClears<br>unit/test_core_history.cpp: CoreHistoryTest.RestoredEmergency*（3件）<br>integration/test_rules_mode.py: test_sustained_heat_enters_emergency_rejects_schedule_and_approval_restores<br>integration/test_history_gwctl.py: test_gwctl_approve_returns_from_emergency、test_emergency_survives_restart |
+| FR-12 | システムモード | unit/test_core_rules.cpp: CoreRulesTest.EmergencyRejectsScheduleAndNeedsRecoveryAndApproval、AutoRulesStopInEmergencyAndResumeAfterApproval、AlertReturnsToNormalWhenItsRuleClears<br>書き込み失敗の ALERT（#59・#60）：CoreRulesTest.History*（3件）、RuleClearStaysInAlertWhileHistoryIsFailing、QueueOverflowDoesNotEnterAlert、unit/test_history.cpp: HistoryWorker.ReportsFailureAndRecoveryUntilAccepted<br>unit/test_core_history.cpp: CoreHistoryTest.RestoredEmergency*（3件）<br>integration/test_rules_mode.py: test_sustained_heat_enters_emergency_rejects_schedule_and_approval_restores<br>integration/test_history_gwctl.py: test_gwctl_approve_returns_from_emergency、test_emergency_survives_restart |
 | FR-13 | 履歴（SQLite、90日） | unit/test_history.cpp: HistoryStore.*、HistoryBatcher.*、RetryBuffer.*、HistoryWorker.*<br>unit/test_core_history.cpp: CoreHistoryTest.RecordsEventsDevicesRulesCommandsRequestsAndModes、HistoryDroppedPublishesDataDropped<br>integration/test_history_gwctl.py: test_request_id_is_remembered_across_restart<br>fault-systemd: 異常終了（履歴が残る）・DB 書き込み失敗・ディスク満杯 |
 | FR-14 | 状態公開（gw-01/state、retain） | unit/test_core.cpp: CoreTest.GwStateOnEveryConnectAndLwtDoesNotAdvanceSeq<br>unit/test_core_rules.cpp（mode の反映）<br>fault/test_faults.py: test_broker_outage_keeps_uart_control_and_recovers（復帰時の再公開）<br>契約テスト（gw-01 の state・LWT） |
 | FR-15 | 管理コマンド（gwctl） | unit/test_admin.cpp: AdminRequest.Parse、AdminServer.*<br>unit/test_core_history.cpp: CoreHistoryTest.AdminDevicesRulesStatsAndErrors、GwctlManualCommandBeatsTheAutoRule、GwctlDiagSendsGetDiagAsAnInternalCommand<br>integration/test_history_gwctl.py: test_gwctl_*（3件）<br>fault-systemd: 管理ソケット（RuntimeDirectory） |
@@ -60,6 +60,6 @@
 | デバイス無応答 | fault/test_faults.py: test_unresponsive_device_times_out_then_offline_fails_immediately |
 | 不正・破損メッセージ | fault/test_faults.py: test_invalid_and_corrupt_messages_are_counted_and_logs_suppressed |
 | キュー満杯 | fault/test_faults.py: test_queue_full_drops_and_reports_and_keeps_running |
-| DB 書き込み失敗・ディスク満杯 | fault-systemd: DB 書き込み失敗・ディスク満杯 |
+| DB 書き込み失敗・ディスク満杯 | fault-systemd: DB 書き込み失敗・ディスク満杯（保持・再試行、ALERT に入り、回復で NORMAL に戻る） |
 | ハングアップ | fault-systemd: ハングアップ（SIGSTOP → WatchdogSec） |
 | 異常終了 | fault-systemd: 異常終了（SIGKILL） |

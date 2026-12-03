@@ -6,10 +6,10 @@
 指令を出す。作品04（app-01）からの要求を優先度で調停して指令に変え、結果を返す。履歴は SQLite に残し、
 systemd のもとで自分の状態（CPU 温度・使用率、メモリ、ディスク）も監視する。
 
-- **対応する共通仕様：iot-common-spec v0.2.3**（トピックは `iot/v1/...`）。契約テスト `iotspec-contract --role gw-01` の全チェックに合格
+- **対応する共通仕様：iot-common-spec v0.2.4**（トピックは `iot/v1/...`）。契約テスト `iotspec-contract --role gw-01` の全チェックに合格
 - 設計：[要件定義・基本設計書](docs/design/01-requirements-basic-design.md)、[詳細設計書](docs/design/02-detailed-design.md)、
   [未決事項](docs/open-questions.md)、[テスト仕様（要件とテストの対応）](docs/test-spec.md)
-- 現在のフェーズ：Phase 6（systemd・自己監視・障害注入・負荷試験）。次は実機フェーズ
+- 現在のフェーズ：Phase 6b（履歴の書き込み失敗で ALERT）まで。次は実機フェーズ
 
 ## 構成（スレッドとキュー）
 
@@ -123,17 +123,17 @@ systemctl status iot-gw; journalctl -u iot-gw -f
 | デバイス無応答 | mcu-cpp-01 が ACK を返さない → offline の state | ACK タイムアウトで失敗。offline のデバイス宛の新規指令は即失敗 | 合格：2秒×4回で COMMAND_FAILED（timeout）、offline 後の要求は2秒以内に rejected（target_offline） |
 | 不正・破損メッセージ | 不正な JSON・スキーマ違反60件、CRC の合わないフレーム20件 | 破棄してカウンタ加算。同一送信元から大量ならログを抑制 | 合格：mqtt_rejected ≥ 60、uart_discarded ≥ 20、同じ送信元のログは2行以下、正しいフレームは変換し続ける |
 | キュー満杯 | キューを小さくして（inbound 16・mqtt-out 8・history 8）ルールを400回発火・解除 | telemetry は破棄、重要メッセージは待機。破棄数を公開 | 合格：破棄数を gwctl stats と DATA_DROPPED（[#54](docs/open-questions.md)）で公開、制御は止まらない |
-| 起動（NFR-06・07） | systemctl start（Type=notify、ProtectSystem=strict） | 3秒以内に READY=1。専用ユーザー iotgw・補助グループ dialout | 合格：103ms、user=iotgw |
+| 起動（NFR-06・07） | systemctl start（Type=notify、ProtectSystem=strict） | 3秒以内に READY=1。専用ユーザー iotgw・補助グループ dialout | 合格：142ms、user=iotgw |
 | 管理ソケット（FR-15） | RuntimeDirectory の /run/iot-gw/gwctl.sock に gwctl | 応答する | 合格 |
-| 異常終了（NFR-04） | kill -KILL（MainPID） | Restart=on-failure で5秒以内に起動し直し、直前に確定した履歴が残る | 合格：2065ms で再起動、requests 1→1 行 |
+| 異常終了（NFR-04） | kill -KILL（MainPID） | Restart=on-failure で5秒以内に起動し直し、直前に確定した履歴が残る | 合格：2105ms で再起動、requests 1→1 行 |
 | 異常終了後の復元 | 再起動のログ | 未完了の指令を restart で閉じ、直近の要求を読み込む | 合格 |
-| ハングアップ | kill -STOP（MainPID） | WATCHDOG=1 が途絶え、systemd が止めて起動し直す | 合格：12240ms で再起動（WatchdogSec=10s） |
-| DB 書き込み失敗・ディスク満杯 | StateDirectory の tmpfs を dd で埋める | 書けない間はメモリに保持（最大1万件）して再試行し、制御は止めない。空いたら書き込む | 合格：失敗 3 回、保持 5 件 → 0 件 |
+| ハングアップ | kill -STOP（MainPID） | WATCHDOG=1 が途絶え、systemd が止めて起動し直す | 合格：12081ms で再起動（WatchdogSec=10s） |
+| DB 書き込み失敗・ディスク満杯 | StateDirectory の tmpfs を dd で埋める | 書けない間はメモリに保持（最大1万件）して再試行し、制御は止めない。ALERT に入り、空いたら書き込んで NORMAL に戻る | 合格：失敗 3 回、保持 7 件 → 0 件、NORMAL → ALERT → NORMAL |
 | 再読込（FR-07） | systemctl reload（SIGHUP） | 3つの設定を読み直して入れ替える | 合格 |
 | 正常終了 | systemctl stop（SIGTERM） | STOPPING=1、履歴と mqtt-out を送り切って終わる | 合格 |
 
-DB 書き込み失敗の「ALERTへ」は未決（[open-questions #59](docs/open-questions.md)）。いまは保持・再試行・DATA_DROPPED・
-復旧後の履歴の欠けの記録まで。
+DB 書き込みに失敗すると ALERT に入り、回復して ALERT に入れたルールも無ければ NORMAL に戻る（[#59・#60](docs/open-questions.md)、
+共通仕様 v0.2.4）。キュー満杯では ALERT に入らない（DATA_DROPPED だけ）。
 
 ## 負荷試験の結果
 
@@ -150,14 +150,14 @@ DB 書き込み失敗の「ALERTへ」は未決（[open-questions #59](docs/open
 | NFR-03 資源（PC の参考値） | 毎秒100件 | RSS 最大 11.4MB・CPU 2.4% | Raspberry Pi 5 で RSS 64MB・CPU 10% 以内（実機フェーズ） |
 | NFR-03 資源（PC の参考値） | 毎秒200件 | RSS 最大 14.8MB・CPU 4.4% | 同上 |
 
-1時間版（NFR-02、手元）：
+1時間版（NFR-02、手元、フェーズ 6b）：
 
 | 要件 | 条件 | 結果 | 基準 |
 | --- | --- | --- | --- |
-| NFR-01 応答性 | 毎秒100件・60秒、指令 300 件 | p50 1.0ms・p95 2.0ms・**p99 3.0ms**・最大 18.0ms | p99 ≤ 100ms |
-| NFR-02 処理量 | 毎秒200件・3600秒（実績 毎秒199.9件、720000 件） | キューの破棄・追い出し **0 件**（p99 4.0ms） | 0 件 |
-| NFR-03 資源（PC の参考値） | 毎秒100件 | RSS 最大 11.4MB・CPU 2.2% | Raspberry Pi 5 で RSS 64MB・CPU 10% 以内（実機フェーズ） |
-| NFR-03 資源（PC の参考値） | 毎秒200件 | RSS 最大 15.2MB・CPU 4.1% | 同上 |
+| NFR-01 応答性 | 毎秒100件・60秒、指令 300 件 | p50 0.0ms・p95 1.0ms・**p99 3.0ms**・最大 3.0ms | p99 ≤ 100ms |
+| NFR-02 処理量 | 毎秒200件・3600秒（実績 毎秒199.9件、720000 件） | キューの破棄・追い出し **0 件**（p99 1.0ms） | 0 件 |
+| NFR-03 資源（PC の参考値） | 毎秒100件 | RSS 最大 11.4MB・CPU 1.6% | Raspberry Pi 5 で RSS 64MB・CPU 10% 以内（実機フェーズ） |
+| NFR-03 資源（PC の参考値） | 毎秒200件 | RSS 最大 15.0MB・CPU 2.3% | 同上 |
 
 CI（GitHub Actions、ubuntu-24.04・x86_64）の5分版：NFR-01 の p99 1.0ms、NFR-02 の破棄 0 件、RSS 最大 16.0MB・CPU 1.7%（毎秒200件）。
 ログの時刻はミリ秒単位なので、1ms 未満の差は 0ms と 1ms に丸まる。
@@ -170,9 +170,9 @@ CI（GitHub Actions、ubuntu-24.04・x86_64）の5分版：NFR-01 の p99 1.0ms�
 | 基準 | 状態 | 根拠 |
 | --- | --- | --- |
 | FR-01〜14 がテスト仕様書に紐付き、結合テストで合格している | 済 | [docs/test-spec.md](docs/test-spec.md)、CI の integration・fault-injection |
-| 障害注入の全項目で復旧を確認し、結果を公開している | 済（DB 書き込み失敗の「ALERTへ」だけ未決：[open-questions #59](docs/open-questions.md)） | 上の「障害注入の結果」、CI の fault-injection |
+| 障害注入の全項目で復旧を確認し、結果を公開している | 済（DB 書き込み失敗の ALERT は Phase 6b で追加：[#59](docs/open-questions.md)） | 上の「障害注入の結果」、CI の fault-injection |
 | サニタイザとカバレッジ（NFR-05・09）、aarch64 ビルド（NFR-10）を CI で確認できる | 済 | CI の sanitizers（asan-ubsan・tsan）・coverage・arm64 |
-| `iotspec-contract --role gw-01` の全チェックが合格し、CI でも実行されている | 済（v0.2.3） | CI の contract |
+| `iotspec-contract --role gw-01` の全チェックが合格し、CI でも実行されている | 済（v0.2.4） | CI の contract |
 | `uart/golden/` の全件で C++ の変換結果が期待エンベロープと一致する | 済（35件） | tests/golden、CI の build-test ほか |
 | DIAG を MQTT に流さず履歴に残し、`gwctl diag mcu-c-01` で表示できる | 済 | integration/test_history_gwctl.py: test_gwctl_diag_shows_mcu_c_01_diag_not_on_mqtt |
 
@@ -184,4 +184,3 @@ CI（GitHub Actions、ubuntu-24.04・x86_64）の5分版：NFR-01 の p99 1.0ms�
 - NFR-03（RSS 64MB、CPU 10%）の判定と、NFR-01・02 の実機での値。上の表は PC（コンテナ）での参考値
 - 自己監視の cpu_temp（`/sys/class/thermal/thermal_zone0/temp`）を実機で確かめる。コンテナでは読めず quality fault になる
 - しきい値（gateway.yaml の sysmon）とキューの容量（Q6）を実機の値で見直す
-- 第8章「DB 書き込み失敗 → ALERT」の扱い（[open-questions #59](docs/open-questions.md)、io の判断待ち）

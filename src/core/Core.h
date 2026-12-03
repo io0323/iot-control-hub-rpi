@@ -111,6 +111,10 @@ struct HistoryDropped {
   std::uint64_t count = 0;
   std::string source = "history";
 };
+// 履歴の書き込みの失敗と回復（history スレッドが変わり目に知らせる。open-questions #59）
+struct HistoryHealth {
+  bool failing = false;
+};
 // SIGHUP の再読込（app が3ファイルを読み、すべて検証に通ったときだけ入れる）
 struct Reload {
   rules::RuleSet rules;
@@ -119,7 +123,7 @@ struct Reload {
 };
 using Inbound =
     std::variant<UartReceived, UartLinkUp, UartLinkDown, MqttConnected, MqttDisconnected,
-                 MqttReceived, Reload, AdminRequest, HistoryDropped, SysmonSample>;
+                 MqttReceived, Reload, AdminRequest, HistoryDropped, HistoryHealth, SysmonSample>;
 
 // ---- 出力
 struct UartTx {
@@ -263,6 +267,7 @@ class Core {
   void setup_rules();
   void apply_effects(std::vector<rules::RuleEffect>& effects, Outputs& out);
   void on_rule_fired(std::size_t i, command::CommandOutputs& cmd_out, Outputs& out);
+  void on_history_health(const HistoryHealth& msg, Outputs& out);
   void on_rule_cleared(std::size_t i, command::CommandOutputs& cmd_out, Outputs& out);
   // ルールの command を送る（hold_only：hold の指令だけ。不明からの再開・EMERGENCY の解除）
   void send_rule_commands(std::size_t i, bool hold_only, command::CommandOutputs& cmd_out,

@@ -19,6 +19,7 @@ ex() { docker exec "$NAME" "$@"; }
 prop() { ex systemctl show -p "$1" --value iot-gw; }
 gwctl() { ex /usr/local/bin/gwctl --socket "$SOCK" --json "$@"; }
 sql() { ex python3 -c "import sqlite3,sys; print(sqlite3.connect('file:$DB?mode=ro', uri=True).execute(sys.argv[1]).fetchone()[0])" "$1"; }
+mode_log() { ex journalctl -u iot-gw --no-pager | grep -c "event=system_mode .*$1" || true; }
 now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
 row() {  # 障害 / 注入のしかた / 期待する対応 / 結果
   ROWS+=("| $1 | $2 | $3 | $4 |")
@@ -130,15 +131,20 @@ stats=$(gwctl stats)
 failures=$(echo "$stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["process"]["history"]["write_failures"])')
 buffered=$(echo "$stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["process"]["history"]["buffered"])')
 alive=$(gwctl rules | grep -c '"ok":true' || true)
+alert=$(mode_log "from=NORMAL to=ALERT reason=history_write_failed")
+early=$(mode_log "reason=history_write_recovered")  # 書けない間に戻っていないこと
 ex rm -f /var/lib/iot-gw/fill
 sleep 3
 stats=$(gwctl stats)
 buffered_after=$(echo "$stats" | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["process"]["history"]["buffered"])')
-if [ "$failures" -ge 1 ] && [ "$buffered" -ge 1 ] && [ "$alive" = 1 ] && [ "$buffered_after" = 0 ] \
+normal=$(mode_log "from=ALERT to=NORMAL reason=history_write_recovered")
+sleep 1  # モードの変化の行も履歴に書かれるまで
+rows=$(sql "SELECT count(*) FROM system_mode_log WHERE reason IN ('history_write_failed','history_write_recovered')")
+if [ "$alert" = 1 ] && [ "$early" = 0 ] && [ "$normal" = 1 ] && [ "$rows" = 2 ] && [ "$failures" -ge 1 ] && [ "$buffered" -ge 1 ] && [ "$alive" = 1 ] && [ "$buffered_after" = 0 ] \
    && ex journalctl -u iot-gw --no-pager | grep -q "event=history_write_recovered"; then
-  row "DB 書き込み失敗・ディスク満杯" "StateDirectory の tmpfs を dd で埋める" "書けない間はメモリに保持（最大1万件）して再試行し、制御は止めない。空いたら書き込む" "合格：失敗 ${failures} 回、保持 ${buffered} 件 → 0 件"
+  row "DB 書き込み失敗・ディスク満杯" "StateDirectory の tmpfs を dd で埋める" "書けない間はメモリに保持（最大1万件）して再試行し、制御は止めない。ALERT に入り、空いたら書き込んで NORMAL に戻る" "合格：失敗 ${failures} 回、保持 ${buffered} 件 → 0 件、NORMAL → ALERT → NORMAL"
 else
-  row "DB 書き込み失敗・ディスク満杯" "tmpfs を埋める" "保持して再試行、制御は続ける" "不合格：failures=$failures buffered=$buffered→$buffered_after alive=$alive"
+  row "DB 書き込み失敗・ディスク満杯" "tmpfs を埋める" "保持して再試行、制御は続ける、ALERT → 回復で NORMAL" "不合格：failures=$failures buffered=$buffered→$buffered_after alive=$alive alert=$alert early=$early normal=$normal rows=$rows"
 fi
 
 # ---- 再読込（ExecReload = SIGHUP）

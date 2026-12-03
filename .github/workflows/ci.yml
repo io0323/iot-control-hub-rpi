@@ -5,6 +5,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   schedule:
     - cron: "17 3 * * 1"   # 毎週月曜：spec-drift（iot-common-spec の main に対する先読み）と負荷試験の1時間版
@@ -25,6 +26,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: IOTSPEC_REF の一致
         run: scripts/check-iotspec-ref.sh
+      - name: タグ名と CMake の VERSION の一致（タグの push のときだけ）
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: scripts/check-version-tag.sh "$GITHUB_REF_NAME"
       - name: ビルドと ctest（単体＋ゴールデン、GCC 12）
         run: make IN_DOCKER=1 test
 

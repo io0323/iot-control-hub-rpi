@@ -59,6 +59,7 @@ gwctl（`admin.socket` の UNIX ドメインソケット）：
 gwctl devices | rules | stats | reload | approve
 gwctl cmd mcu-cpp-01 set_actuator id=fan_main level=900 --lease 60   # 優先度 manual
 gwctl diag mcu-c-01                                                  # GET_DIAG を送り DIAG を表示
+gwctl --version                                                      # gwctl の版と git のコミット（iot-gw のものは stats の process）
 gwctl --json devices                                                 # 応答の JSON のまま
 ```
 

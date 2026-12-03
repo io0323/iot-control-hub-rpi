@@ -1,0 +1,8 @@
+// ビルドのたびに作る（cmake/GitCommit.cmake、src/app/gw_git_commit.h.in）
+#pragma once
+
+#include <string_view>
+
+namespace gw {
+inline constexpr std::string_view kGitCommit = "@GW_GIT_COMMIT@";
+}  // namespace gw

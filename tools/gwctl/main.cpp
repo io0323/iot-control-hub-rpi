@@ -4,6 +4,7 @@
 //   gwctl [--socket PATH] [--json] devices
 //   gwctl ... rules | stats | reload | approve
 //   gwctl ... cmd <target> <op> [key=value ...] [--lease N]   # 優先度 manual、origin gwctl
+//   gwctl --version                                            # gwctl 自身の版と git のコミット
 //   gwctl ... diag <device>                                    # GET_DIAG を送り、届いた DIAG を表示
 //
 // ソケットの既定は環境変数 GWCTL_SOCKET、無ければ /run/iot-gw/gwctl.sock。
@@ -26,6 +27,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "gw_git_commit.h"
+#include "gw_version.h"
+
 namespace {
 
 using Json = nlohmann::ordered_json;
@@ -38,7 +42,7 @@ constexpr const char* kDefaultSocket = "/run/iot-gw/gwctl.sock";
 void usage() {
   std::cerr << "使い方: gwctl [--socket PATH] [--json] "
                "devices|rules|stats|reload|approve|cmd <target> <op> [key=value ...] [--lease N]|"
-               "diag <device>\n";
+               "diag <device>\n        gwctl --version\n";
 }
 
 // "123" は整数、"1.5" は数、ほかは文字列
@@ -167,6 +171,9 @@ int run(int argc, char** argv) {
       json = true;
     } else if (args[i] == "--lease" && i + 1 < args.size()) {
       lease = std::strtoll(args[++i].c_str(), nullptr, 10);
+    } else if (args[i] == "--version") {
+      std::cout << "gwctl " << gw::kVersion << " (" << gw::kGitCommit << ")\n";
+      return kExitOk;
     } else if (args[i] == "-h" || args[i] == "--help") {
       usage();
       return kExitOk;

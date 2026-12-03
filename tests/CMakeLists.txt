@@ -47,3 +47,14 @@ gtest_discover_tests(gw_unit_tests DISCOVERY_TIMEOUT 60 PROPERTIES LABELS unit)
 add_executable(gw_golden_tests golden/test_golden.cpp)
 target_link_libraries(gw_golden_tests PRIVATE gw_core gw_test_support gw_options GTest::gtest_main)
 gtest_discover_tests(gw_golden_tests DISCOVERY_TIMEOUT 60 PROPERTIES LABELS golden)
+
+# 版と git のコミットの埋め込み
+add_test(NAME Version.GwctlReportsVersionAndCommit COMMAND gwctl --version)
+set_tests_properties(Version.GwctlReportsVersionAndCommit PROPERTIES LABELS unit
+  PASS_REGULAR_EXPRESSION "^gwctl ${PROJECT_VERSION} \\([^ )]+\\)")
+add_test(NAME Version.CommitIsUnknownWithoutGit COMMAND ${CMAKE_COMMAND}
+  -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/no_git
+  -DTEMPLATE=${PROJECT_SOURCE_DIR}/src/app/gw_git_commit.h.in
+  -DSCRIPT=${PROJECT_SOURCE_DIR}/cmake/GitCommit.cmake
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/git_commit_unknown.cmake)
+set_tests_properties(Version.CommitIsUnknownWithoutGit PROPERTIES LABELS unit)

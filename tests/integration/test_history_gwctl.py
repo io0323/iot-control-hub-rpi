@@ -242,7 +242,12 @@ async def test_gwctl_cmd_beats_the_auto_rule(
         devices = await asyncio.to_thread(gateway.gwctl, "devices")
         assert any(d["device_id"] == _CPP and d["status"] == "online" for d in devices["result"])
         stats = await asyncio.to_thread(gateway.gwctl, "stats")
-        assert stats["result"]["process"]["history"]["written"] > 0
+        process = stats["result"]["process"]
+        assert process["history"]["written"] > 0
+        # 動いている iot-gw の版と git のコミットが、起動ログと同じ
+        assert (
+            f"event=start version={process['version']} commit={process['commit']} " in gateway.log()
+        )
     gateway.stop()
 
 

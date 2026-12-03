@@ -58,6 +58,18 @@ target_link_libraries(gw_adapters PUBLIC gw_core ${GW_YAML_TARGET} PkgConfig::MO
 
 # gw_app：スレッドの組み立て（main 以外はテストから使う）
 configure_file(app/gw_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/gw_version.h @ONLY)
+# git のコミットはビルドのたびに調べる（変わったときだけ書き換える）
+set(GW_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(gw_git_commit
+  COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+    -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/app/gw_git_commit.h.in
+    -DOUTPUT=${GW_GENERATED_DIR}/gw_git_commit.h
+    -P ${PROJECT_SOURCE_DIR}/cmake/GitCommit.cmake
+  BYPRODUCTS ${GW_GENERATED_DIR}/gw_git_commit.h
+  VERBATIM)
+add_library(gw_version INTERFACE)
+target_include_directories(gw_version INTERFACE ${GW_GENERATED_DIR})
+add_dependencies(gw_version gw_git_commit)
 add_library(gw_app STATIC
   app/CoreRunner.cpp
   app/MqttTxWorker.cpp
@@ -68,4 +80,4 @@ target_include_directories(gw_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CUR
 target_link_libraries(gw_app PUBLIC gw_adapters spdlog::spdlog PRIVATE gw_options)
 
 add_executable(iot-gw app/main.cpp)
-target_link_libraries(iot-gw PRIVATE gw_app gw_options)
+target_link_libraries(iot-gw PRIVATE gw_app gw_version gw_options)

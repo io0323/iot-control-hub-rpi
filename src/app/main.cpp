@@ -48,6 +48,7 @@
 #include "core/common/Constants.h"
 #include "core/common/Ids.h"
 #include "core/uart/Profile.h"
+#include "gw_git_commit.h"
 #include "gw_version.h"
 
 namespace {
@@ -268,6 +269,8 @@ gw::adapters::AdminServer::Hooks admin_hooks(BoundedQueue<gw::core::Inbound>& in
         const auto r = runner.stats();
         const auto in = ingest.stats();
         return gw::core::Json{
+            {"version", gw::kVersion},
+            {"commit", gw::kGitCommit},
             {"history", gw::core::Json{{"written", h.written},
                                        {"batches", h.batches},
                                        {"write_failures", h.write_failures},
@@ -500,8 +503,9 @@ int run(int argc, char** argv) {
     log_stats(c, ingest.stats(), mqtt_tx.stats(), uart_io.stats(), runner.stats(), final);
   });
 
-  spdlog::info("event=start version={} boot_id={} site={} uart={} mqtt={}:{}", gw::kVersion,
-               boot_id, config.site, config.uart.path, config.mqtt.host, config.mqtt.port);
+  spdlog::info("event=start version={} commit={} boot_id={} site={} uart={} mqtt={}:{}",
+               gw::kVersion, gw::kGitCommit, boot_id, config.site, config.uart.path,
+               config.mqtt.host, config.mqtt.port);
   core.set_utc_offset(utc_offset);
   core.set_host_thresholds(config.sysmon.thresholds);
   // 運用のスレッド：READY・WATCHDOG（systemd）と自己監視（FR-06）

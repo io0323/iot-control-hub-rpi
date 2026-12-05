@@ -2,7 +2,7 @@
 # CI も同じイメージで動かす。
 FROM debian:bookworm
 
-ARG IOTSPEC_REF=v0.2.4
+ARG IOTSPEC_REF=v0.2.5
 # タグのコミット。Docker のキャッシュの鍵に入れ、タグの中身が変わったら iotspec を入れ直す
 ARG IOTSPEC_COMMIT=unknown
 ENV DEBIAN_FRONTEND=noninteractive \

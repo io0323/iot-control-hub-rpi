@@ -14,6 +14,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -68,6 +69,13 @@ class Gateway:
         assert done.stdout.strip(), f"gwctl が何も出さない: {done.stderr}"
         result: dict[str, Any] = json.loads(done.stdout)
         return result
+
+    def history(self, sql: str, *params: object) -> list[tuple[Any, ...]]:
+        """履歴DB（state_dir/history.db）を読み取り専用で引く。"""
+        assert self.state_dir is not None
+        uri = f"file:{self.state_dir / 'history.db'}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
+            return db.execute(sql, params).fetchall()
 
     def hup(self) -> None:
         """SIGHUP：rules.yaml・devices.yaml・requests.yaml を読み直させる。"""

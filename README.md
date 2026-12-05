@@ -6,7 +6,7 @@
 指令を出す。作品04（app-01）からの要求を優先度で調停して指令に変え、結果を返す。履歴は SQLite に残し、
 systemd のもとで自分の状態（CPU 温度・使用率、メモリ、ディスク）も監視する。
 
-- **対応する共通仕様：iot-common-spec v0.2.4**（トピックは `iot/v1/...`）。契約テスト `iotspec-contract --role gw-01` の全チェックに合格
+- **対応する共通仕様：iot-common-spec v0.2.5**（トピックは `iot/v1/...`）。契約テスト `iotspec-contract --role gw-01` の全チェックに合格
 - 設計：[要件定義・基本設計書](docs/design/01-requirements-basic-design.md)、[詳細設計書](docs/design/02-detailed-design.md)、
   [未決事項](docs/open-questions.md)、[テスト仕様（要件とテストの対応）](docs/test-spec.md)
 - 現在のフェーズ：Phase 6b（履歴の書き込み失敗で ALERT）まで。次は実機フェーズ
@@ -173,7 +173,7 @@ CI（GitHub Actions、ubuntu-24.04・x86_64）の5分版：NFR-01 の p99 1.0ms�
 | FR-01〜14 がテスト仕様書に紐付き、結合テストで合格している | 済 | [docs/test-spec.md](docs/test-spec.md)、CI の integration・fault-injection |
 | 障害注入の全項目で復旧を確認し、結果を公開している | 済（DB 書き込み失敗の ALERT は Phase 6b で追加：[#59](docs/open-questions.md)） | 上の「障害注入の結果」、CI の fault-injection |
 | サニタイザとカバレッジ（NFR-05・09）、aarch64 ビルド（NFR-10）を CI で確認できる | 済 | CI の sanitizers（asan-ubsan・tsan）・coverage・arm64 |
-| `iotspec-contract --role gw-01` の全チェックが合格し、CI でも実行されている | 済（v0.2.4） | CI の contract |
+| `iotspec-contract --role gw-01` の全チェックが合格し、CI でも実行されている | 済（v0.2.5） | CI の contract |
 | `uart/golden/` の全件で C++ の変換結果が期待エンベロープと一致する | 済（35件） | tests/golden、CI の build-test ほか |
 | DIAG を MQTT に流さず履歴に残し、`gwctl diag mcu-c-01` で表示できる | 済 | integration/test_history_gwctl.py: test_gwctl_diag_shows_mcu_c_01_diag_not_on_mqtt |
 

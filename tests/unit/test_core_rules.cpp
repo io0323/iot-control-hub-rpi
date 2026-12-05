@@ -87,7 +87,8 @@ class CoreRulesTest : public ::testing::Test {
         gw::core::CoreConfig{"home", "gw-01", u::load_profile(GW_PROFILES_DIR, "gw-01"),
                              u::load_profile(GW_PROFILES_DIR, kMcuC), "0.1.0", "0badcafe",
                              devices(), request_rules(),
-                             gw::adapters::parse_rules_config(rules_yaml, "rules", devices())},
+                             gw::adapters::parse_rules_config(rules_yaml, "rules", devices()),
+                             std::nullopt},
         clock, ids);
     if (utc_offset_min) {
       core->set_utc_offset([m = *utc_offset_min](gw::core::SystemTime) { return m; });

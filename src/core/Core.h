@@ -8,6 +8,7 @@
 //   毎秒1件の上限だけを守る最小の送信器で送る（再送と未完了4件は Phase 3 の CommandManager）
 // - HEARTBEAT を1秒ごとに送る。受信前に GET_STATUS は送らない
 // - gw-01 自身の state（online、retain）。MQTT につながるたびに発行する。LWT と終了時は offline
+//   最初につながったときだけ、state の直後に gw-01 の BOOT を出す（共通仕様 第6章・v0.2.5 #51、Phase 7）
 // Phase 2：
 // - MQTT の受信（mqtt-loop で検証済み）：重複・欠番・時刻ずれ・遅延到着（第5章）、DeviceRegistry の更新
 // - LivenessMonitor：UART は2秒で suspect・3秒で offline（offline の state を bridged_by 付きで発行）。
@@ -38,6 +39,7 @@
 #include <variant>
 #include <vector>
 
+#include "core/boot/ResetReason.h"
 #include "core/command/Arbiter.h"
 #include "core/command/CommandManager.h"
 #include "core/command/RequestHandler.h"
@@ -68,6 +70,8 @@ struct CoreConfig {
   std::vector<uart::Profile> static_devices;  // devices.yaml（uart_profile を含んでよい）
   command::RequestRules requests;             // requests.yaml（open-questions #20）
   rules::RuleSet rules;                       // rules.yaml（Phase 4）
+  // gw-01 の BOOT の detail（reset_reason・platform_reason）。ないときは BOOT を出さない（単体テストの既定）
+  std::optional<boot::BootReason> boot;
 };
 
 // core の外（adapters・app）で数える品質の件数（v0.2.3 #45 の mqtt_rejected・queue_dropped）
@@ -243,6 +247,7 @@ class Core {
   void schedule_uart_liveness();
   void publish(const Envelope& env, Outputs& out) const;
   void publish_gw_state(const std::string& status, Outputs& out);
+  void publish_gw_boot(Outputs& out);
   void publish_quality_counts(Outputs& out);
   // gw-01 のプロファイルの unit count のチャネルの周期（無ければ発行しない）
   [[nodiscard]] std::optional<Millis> quality_counts_period() const;
@@ -317,6 +322,7 @@ class Core {
   std::unique_ptr<rules::RuleContext> rule_view_;  // RuleView（CoreRules.cpp）
   UtcOffsetFn utc_offset_;
   bool mqtt_connected_ = false;
+  bool boot_published_ = false;                         // gw-01 の BOOT は起動ごとに1回
   std::vector<mode::ModeChange> pending_mode_changes_;  // 承認の hook が積み、flush が発行する
   std::map<std::string, std::uint64_t> admin_requests_;  // gwctl cmd の request_id → 管理要求の id
   sysmon::HostResourceMonitor host_;

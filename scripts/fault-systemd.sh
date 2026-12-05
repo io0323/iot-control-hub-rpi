@@ -19,6 +19,8 @@ ex() { docker exec "$NAME" "$@"; }
 prop() { ex systemctl show -p "$1" --value iot-gw; }
 gwctl() { ex /usr/local/bin/gwctl --socket "$SOCK" --json "$@"; }
 sql() { ex python3 -c "import sqlite3,sys; print(sqlite3.connect('file:$DB?mode=ro', uri=True).execute(sys.argv[1]).fetchone()[0])" "$1"; }
+# grep -q は一致した時点で抜け、journalctl が SIGPIPE で終わる（pipefail で失敗になる）ので、全部読む grep -c を使う
+has_log() { ex journalctl -u iot-gw --no-pager | grep -c "$@" >/dev/null; }
 mode_log() { ex journalctl -u iot-gw --no-pager | grep -c "event=system_mode .*$1" || true; }
 now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
 row() {  # 障害 / 注入のしかた / 期待する対応 / 結果
@@ -106,7 +108,7 @@ if [ "$took" -ge 0 ] && [ "$took" -le 5000 ] && [ "$after" -ge "$before" ] && [ 
 else
   row "異常終了（NFR-04）" "kill -KILL" "5秒以内に再起動、履歴が残る" "不合格：${took}ms、requests ${before}→${after}"
 fi
-if ex journalctl -u iot-gw --no-pager | grep -q "event=history_restored"; then
+if has_log "event=history_restored"; then
   row "異常終了後の復元" "再起動のログ" "未完了の指令を restart で閉じ、直近の要求を読み込む" "合格"
 else
   row "異常終了後の復元" "再起動のログ" "history_restored" "不合格"
@@ -117,7 +119,7 @@ pid=$(prop MainPID); restarts=$(prop NRestarts)
 ex kill -STOP "$pid"
 took=$(wait_active "$pid" 40)
 if [ "$took" -ge 0 ] && [ "$(prop NRestarts)" -gt "$restarts" ] \
-   && ex journalctl -u iot-gw --no-pager | grep -qi "watchdog timeout"; then
+   && has_log -i "watchdog timeout"; then
   row "ハングアップ" "kill -STOP（MainPID）" "WATCHDOG=1 が途絶え、systemd が止めて起動し直す" "合格：${took}ms で再起動（WatchdogSec=10s）"
 else
   row "ハングアップ" "kill -STOP" "ウォッチドッグで再起動" "不合格：${took}ms"
@@ -141,7 +143,7 @@ normal=$(mode_log "from=ALERT to=NORMAL reason=history_write_recovered")
 sleep 1  # モードの変化の行も履歴に書かれるまで
 rows=$(sql "SELECT count(*) FROM system_mode_log WHERE reason IN ('history_write_failed','history_write_recovered')")
 if [ "$alert" = 1 ] && [ "$early" = 0 ] && [ "$normal" = 1 ] && [ "$rows" = 2 ] && [ "$failures" -ge 1 ] && [ "$buffered" -ge 1 ] && [ "$alive" = 1 ] && [ "$buffered_after" = 0 ] \
-   && ex journalctl -u iot-gw --no-pager | grep -q "event=history_write_recovered"; then
+   && has_log "event=history_write_recovered"; then
   row "DB 書き込み失敗・ディスク満杯" "StateDirectory の tmpfs を dd で埋める" "書けない間はメモリに保持（最大1万件）して再試行し、制御は止めない。ALERT に入り、空いたら書き込んで NORMAL に戻る" "合格：失敗 ${failures} 回、保持 ${buffered} 件 → 0 件、NORMAL → ALERT → NORMAL"
 else
   row "DB 書き込み失敗・ディスク満杯" "tmpfs を埋める" "保持して再試行、制御は続ける、ALERT → 回復で NORMAL" "不合格：failures=$failures buffered=$buffered→$buffered_after alive=$alive alert=$alert early=$early normal=$normal rows=$rows"
@@ -150,16 +152,32 @@ fi
 # ---- 再読込（ExecReload = SIGHUP）
 ex systemctl reload iot-gw
 sleep 1
-if ex journalctl -u iot-gw --no-pager | grep -q "event=reloaded"; then
+if has_log "event=reloaded"; then
   row "再読込（FR-07）" "systemctl reload（SIGHUP）" "3つの設定を読み直して入れ替える" "合格"
 else
   row "再読込（FR-07）" "systemctl reload" "event=reloaded" "不合格"
 fi
 
+# ---- 意図した再起動（systemctl restart）→ 正常停止の印が残り、次の BOOT は software
+pid=$(prop MainPID)
+ex systemctl restart iot-gw
+wait_active "$pid" 15 >/dev/null
+sleep 1
+
+# ---- gw-01 の BOOT のリセット要因（詳細設計 4.x）：起動 → SIGKILL → SIGSTOP → restart の順
+reasons=$(ex journalctl -u iot-gw --no-pager | grep -o "event=boot reset_reason=[a-z_]* platform_reason=[a-z_]*" \
+  | sed 's/event=boot reset_reason=//; s/ platform_reason=/:/' | paste -sd, -)
+expected="power_on:no_previous_record,watchdog:same_os_boot,watchdog:same_os_boot,software:clean_shutdown_marker"
+if [ "$reasons" = "$expected" ]; then
+  row "BOOT のリセット要因" "初回起動・SIGKILL・SIGSTOP・systemctl restart" "power_on → watchdog → watchdog → software（印と OS の boot_id で判定）" "合格：$reasons"
+else
+  row "BOOT のリセット要因" "初回起動・SIGKILL・SIGSTOP・systemctl restart" "$expected" "不合格：$reasons"
+fi
+
 # ---- 正常終了：STOPPING=1 → 履歴を書き切って終わる
 ex systemctl stop iot-gw
 if [ "$(prop ActiveState)" = inactive ] && [ "$(prop Result)" = success ] \
-   && ex journalctl -u iot-gw --no-pager | grep -q "event=stopped"; then
+   && has_log "event=stopped"; then
   row "正常終了" "systemctl stop（SIGTERM）" "STOPPING=1、履歴と mqtt-out を送り切って終わる" "合格"
 else
   row "正常終了" "systemctl stop" "Result=success" "不合格：$(prop Result)"

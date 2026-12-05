@@ -1,6 +1,6 @@
 # テスト仕様（要件とテストの対応）
 
-要件定義・基本設計書の FR-01〜15 と NFR-01〜10 を、確かめるテストに紐付けた表（共通仕様 v0.2.5 の追随の時点）。
+要件定義・基本設計書の FR-01〜15 と NFR-01〜10 を、確かめるテストに紐付けた表（Phase 7：gw-01 の BOOT の時点）。
 テストの種類と動かし方：
 
 | 種類 | 置き場所 | コマンド | CI のジョブ |
@@ -33,7 +33,7 @@
 | FR-11 | 調停（safety ＞ manual ＞ auto ＞ schedule） | unit/test_arbiter.cpp: Arbiter.*（9件、16通りの組み合わせを含む）<br>unit/test_core_requests.cpp: CoreRequestTest.LowerPriorityIsRejected、ReleaseHandsOverToTheWaitingSchedule、LeaseExpiryHandsOverWithoutRelease<br>unit/test_core_rules.cpp: CoreRulesTest.RenewalDoesNotOverwriteHigherPriorityControl<br>integration/test_history_gwctl.py: test_gwctl_cmd_beats_the_auto_rule |
 | FR-12 | システムモード | unit/test_core_rules.cpp: CoreRulesTest.EmergencyRejectsScheduleAndNeedsRecoveryAndApproval、AutoRulesStopInEmergencyAndResumeAfterApproval、AlertReturnsToNormalWhenItsRuleClears<br>書き込み失敗の ALERT（#59・#60）：CoreRulesTest.History*（3件）、RuleClearStaysInAlertWhileHistoryIsFailing、QueueOverflowDoesNotEnterAlert、unit/test_history.cpp: HistoryWorker.ReportsFailureAndRecoveryUntilAccepted<br>unit/test_core_history.cpp: CoreHistoryTest.RestoredEmergency*（3件）<br>integration/test_rules_mode.py: test_sustained_heat_enters_emergency_rejects_schedule_and_approval_restores<br>integration/test_history_gwctl.py: test_gwctl_approve_returns_from_emergency、test_emergency_survives_restart |
 | FR-13 | 履歴（SQLite、90日） | unit/test_history.cpp: HistoryStore.*、HistoryBatcher.*、RetryBuffer.*、HistoryWorker.*<br>unit/test_core_history.cpp: CoreHistoryTest.RecordsEventsDevicesRulesCommandsRequestsAndModes、HistoryDroppedPublishesDataDropped<br>integration/test_history_gwctl.py: test_request_id_is_remembered_across_restart<br>fault-systemd: 異常終了（履歴が残る）・DB 書き込み失敗・ディスク満杯 |
-| FR-14 | 状態公開（gw-01/state、retain） | unit/test_core.cpp: CoreTest.GwStateOnEveryConnectAndLwtDoesNotAdvanceSeq<br>unit/test_core_rules.cpp（mode の反映）<br>fault/test_faults.py: test_broker_outage_keeps_uart_control_and_recovers（復帰時の再公開）<br>契約テスト（gw-01 の state・LWT） |
+| FR-14 | 状態公開（gw-01/state、retain） | unit/test_core.cpp: CoreTest.GwStateOnEveryConnectAndLwtDoesNotAdvanceSeq<br>unit/test_core_rules.cpp（mode の反映）<br>fault/test_faults.py: test_broker_outage_keeps_uart_control_and_recovers（復帰時の再公開）<br>契約テスト（gw-01 の state・LWT）<br>gw-01 の BOOT とリセット要因（共通仕様 第6章・v0.2.5 #51、Phase 7）：unit/test_boot.cpp: ResetReason.*（5件、対応表の全6行）、BootRecordTest.*（3件）、CoreBoot.FirstConnectPublishesStateThenBootOnce<br>integration/test_gw_boot.py: test_gw_publishes_state_then_boot_with_reset_reason（state→BOOT の順・スキーマ適合・power_on → 正常停止後は software）<br>fault-systemd: BOOT のリセット要因（初回 power_on・SIGKILL と SIGSTOP は watchdog・restart は software） |
 | FR-15 | 管理コマンド（gwctl） | unit/test_admin.cpp: AdminRequest.Parse、AdminServer.*<br>unit/test_core_history.cpp: CoreHistoryTest.AdminDevicesRulesStatsAndErrors、GwctlManualCommandBeatsTheAutoRule、GwctlDiagSendsGetDiagAsAnInternalCommand<br>integration/test_history_gwctl.py: test_gwctl_*（3件）<br>版と git のコミット：ctest の Version.*（2件）、test_gwctl_cmd_beats_the_auto_rule（起動ログと stats が同じ）<br>fault-systemd: 管理ソケット（RuntimeDirectory） |
 
 ## 非機能要件

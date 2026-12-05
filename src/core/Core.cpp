@@ -82,6 +82,7 @@ Outputs Core::step(const Inbound& msg) {
         } else if constexpr (std::is_same_v<T, MqttConnected>) {
           mqtt_connected_ = true;
           publish_gw_state("online", out);
+          publish_gw_boot(out);
         } else if constexpr (std::is_same_v<T, MqttDisconnected>) {
           mqtt_connected_ = false;
         } else if constexpr (std::is_same_v<T, Reload>) {
@@ -577,6 +578,18 @@ void Core::publish_gw_event(const std::string& code, const std::string& severity
   const auto env = gw_envelope(kind, gw_seq_.next(kind), std::move(payload));
   publish(env, out);
   record_event(env.to_json(), out);  // 発行したイベント
+}
+
+void Core::publish_gw_boot(Outputs& out) {
+  // STATE → BOOT の順（作品01 と同じ）。再接続では出さない
+  if (boot_published_ || !config_.boot) {
+    return;
+  }
+  boot_published_ = true;
+  publish_gw_event(std::string{boot::kEventBoot}, "info",
+                   Json{{"reset_reason", config_.boot->reset_reason},
+                        {"platform_reason", config_.boot->platform_reason}},
+                   out);
 }
 
 MqttTx Core::gw_offline_state() {

@@ -67,10 +67,10 @@ class CoreHistoryTest : public ::testing::Test {
     c::RequestRules allow;
     allow.allow.push_back({kCpp, "set_actuator", std::nullopt});
     core = std::make_unique<gw::core::Core>(
-        gw::core::CoreConfig{"home", "gw-01", u::load_profile(GW_PROFILES_DIR, "gw-01"),
-                             u::load_profile(GW_PROFILES_DIR, kMcuC), "0.1.0", "0badcafe",
-                             devices(), allow,
-                             gw::adapters::parse_rules_config(kRules, "rules", devices())},
+        gw::core::CoreConfig{
+            "home", "gw-01", u::load_profile(GW_PROFILES_DIR, "gw-01"),
+            u::load_profile(GW_PROFILES_DIR, kMcuC), "0.1.0", "0badcafe", devices(), allow,
+            gw::adapters::parse_rules_config(kRules, "rules", devices()), std::nullopt},
         clock, ids);
     if (restore) {
       core->restore(*restore);

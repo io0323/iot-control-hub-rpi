@@ -28,7 +28,8 @@ class CoreMqttTest : public ::testing::Test {
                                            "0badcafe",
                                            {},
                                            {},
-                                           {}},
+                                           {},
+                                           std::nullopt},
                       clock, ids};
   std::uint32_t seq_ = 0;
 

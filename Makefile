@@ -28,9 +28,10 @@ JOBS ?= 4
 # 開発用コンテナに uv tool install で入れた iotspec の Python（check_tables.py が iotspec を import する）
 IOTSPEC_PYTHON ?= /opt/uv/tools/iotspec/bin/python
 # 作品02（io0323/iot-modular-node-esp32）のホスト版：結合テストの相手（取り出してビルドするだけで変更しない）
-WORK02_REF ?= 186b138fb8fe22d1819bf0ee55625a52f4d64bbe
+# タグ v0.1.2（共通仕様 v0.2.5 対応。BOOT の platform_reason、temp_aux・humidity_aux）
+WORK02_REF ?= 9c0e97cf61f28db022474605ed3e542dd00d824e
 WORK02_DIR := .work02/$(WORK02_REF)
-WORK02_BUILD := build/work02-$(PLATFORM)
+WORK02_BUILD := build/work02-$(PLATFORM)-$(shell echo $(WORK02_REF) | cut -c1-7)
 COVERAGE_MIN ?= 80
 
 .PHONY: build test golden tables lint format contract integration coverage work02 work02-src spec image clean \
@@ -141,7 +142,7 @@ endif
 format:
 	clang-format -i $$(git ls-files --cached --others --exclude-standard '*.cpp' '*.h')
 
-# 作品02 を WORK02_REF で取り出す（submodule の iot-common-spec v0.2.1 を含む。作品02 は変更しない）
+# 作品02 を WORK02_REF で取り出す（submodule の iot-common-spec を含む。作品02 は変更しない）
 work02-src: $(WORK02_DIR)/.done
 $(WORK02_DIR)/.done:
 	mkdir -p $(WORK02_DIR)

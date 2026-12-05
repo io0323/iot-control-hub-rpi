@@ -2,7 +2,7 @@
 # open-questions #57）。開発用コンテナに systemd を足しただけで、iot-gw は起動後に /work のビルドから
 # cmake --install し、本番と同じユニット（deploy/systemd）で動かす。
 #   docker run --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run ...
-ARG IOTSPEC_REF=v0.2.4
+ARG IOTSPEC_REF=v0.2.5
 FROM iot-gw-dev:${IOTSPEC_REF}
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd systemd-sysv procps \

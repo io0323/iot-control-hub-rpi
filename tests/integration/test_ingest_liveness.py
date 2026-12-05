@@ -30,6 +30,9 @@ SIGNALS = {
     "pressure": {"kind": "constant", "value": 1012.0},
     "lux": {"kind": "constant", "value": 8000.0},
     "soil": {"kind": "soil", "start": 40.0, "decay_per_hour": 1.0, "refill_per_pump_s": 0.2},
+    # v0.2.5 #53：mcu_cpp_01 の代役はこの2つがないとシナリオを読み込めない。ルールは temp_air・humidity しか見ない
+    "temp_aux": {"kind": "constant", "value": 22.0},
+    "humidity_aux": {"kind": "constant", "value": 50.0},
 }
 
 

@@ -2,6 +2,7 @@
 
 uv は版番号が同じだと前に作ったパッケージを使い回すことがあるので、イメージを作るときに確かめる
 （deploy/Dockerfile.dev）。v0.2.3 #48：SYSTEM_MODE_CHANGED の detail.from・to が必須。
+v0.2.5 #52：BOOT の detail.platform_reason は空でない文字列。
 """
 
 from __future__ import annotations
@@ -32,10 +33,14 @@ def main() -> int:
         problems.append("正しい SYSTEM_MODE_CHANGED を拒否する")
     if not validate(event("RULE_FIRED", {})):
         problems.append("RULE_FIRED の detail.rule_id を検査しない（#47）")
+    if validate(event("BOOT", {"reset_reason": "power_on", "platform_reason": "ESP_RST_POWERON"})):
+        problems.append("platform_reason 付きの BOOT を拒否する（#52）")
+    if not validate(event("BOOT", {"reset_reason": "power_on", "platform_reason": ""})):
+        problems.append("BOOT の platform_reason を検査しない（#52）")
     for p in problems:
         print(f"iotspec の版が古い: {p}", file=sys.stderr)
     if not problems:
-        print("iotspec：#47・#48 の検査あり")
+        print("iotspec：#47・#48・#52 の検査あり")
     return 1 if problems else 0
 
 

@@ -35,6 +35,7 @@
 #include "adapters/mqtt/MosquittoClient.h"
 #include "adapters/mqtt/MqttIngest.h"
 #include "adapters/mqtt/SchemaValidator.h"
+#include "adapters/platform/BootRecord.h"
 #include "adapters/platform/Notifier.h"
 #include "adapters/platform/SignalWatcher.h"
 #include "adapters/platform/SysInfo.h"
@@ -207,7 +208,32 @@ class StopSignal {
   bool stopped_ = false;
 };
 
-// 起動時の復元：未完了の指令を FAILED（restart）で閉じ、直近1時間の requests・台帳・最後のモードを
+// BootRecord の誤りのうち、まだログに出していないもの（first 番目以降）を warn で出す。起動は止めない
+void log_boot_record_errors(const gw::adapters::BootRecord& record, std::size_t first) {
+  const auto& errors = record.errors();
+  for (std::size_t i = first; i < errors.size(); ++i) {
+    spdlog::warn("event=boot_record_error error=\"{}\"", errors[i]);
+  }
+}
+
+// 起動時：前回の印と OS の boot_id を読み、gw-01 の BOOT の reset_reason を決める（共通仕様 第6章・
+// v0.2.5 #51、詳細設計書 第4章「gw-01 の BOOT とリセット要因」）。証拠は履歴DB と同じ状態ディレクトリに置く
+gw::core::boot::BootReason read_boot_reason(gw::adapters::BootRecord& record) {
+  auto reason = gw::core::boot::decide_reset_reason(record.consume());
+  log_boot_record_errors(record, 0);
+  spdlog::info("event=boot reset_reason={} platform_reason={}", reason.reset_reason,
+               reason.platform_reason);
+  return reason;
+}
+
+// 正常停止の印：次の起動の reset_reason を software にする
+void mark_clean_shutdown(gw::adapters::BootRecord& record) {
+  const auto before = record.errors().size();
+  (void)record.mark_clean_shutdown();
+  log_boot_record_errors(record, before);
+}
+
+// 起動時の復元（詳細設計書 第4章「起動の手順」、D5）：未完了の指令を FAILED（restart）で閉じ、直近1時間の requests・台帳・最後のモードを
 // core に渡す。履歴DB を読めなければ false（終了コード 2）
 bool restore_core(gw::adapters::HistoryStore& store, gw::core::Core& core, std::int64_t now_ms) {
   gw::adapters::RestoreState restored;
@@ -396,13 +422,14 @@ int run(int argc, char** argv) {
   gw::core::SystemClock clock;
   gw::core::MonotonicUlidGenerator ids(clock);
   const auto boot_id = gw::core::format_boot_id(gw::core::random_boot_id());
+  gw::adapters::BootRecord boot_record(config.history.db_path.parent_path());  // StateDirectory
+  const auto boot_reason = read_boot_reason(boot_record);
   gw::core::Core core(
       gw::core::CoreConfig{config.site, std::string{gw::core::constants::kDeviceGw01}, self_profile,
                            uart_profile, std::string{gw::kVersion}, boot_id, devices.devices,
-                           requests, rules},
+                           requests, rules, boot_reason},
       clock, ids);
 
-  // 起動時の復元（詳細設計書 第4章「起動の手順」、D5）
   if (!restore_core(*store, core, clock.system_now().time_since_epoch().count())) {
     return kExitUsage;
   }
@@ -538,6 +565,7 @@ int run(int argc, char** argv) {
   client.disconnect();
   client.stop_loop();
   signals.stop();
+  mark_clean_shutdown(boot_record);  // 履歴と mqtt-out を書き切ったあと
   spdlog::info("event=stopped");
   return kExitOk;
 }

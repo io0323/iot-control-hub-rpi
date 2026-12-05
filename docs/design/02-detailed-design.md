@@ -130,6 +130,36 @@ while (!stopping) {
 
 ウォッチドッグは「core のループが WatchdogSec の半分以内に1周した」ときだけ `WATCHDOG=1` を送る。pop\_until の待ちは最大1秒で切り上げる。
 
+### gw-01 の BOOT とリセット要因（Phase 7）
+
+共通仕様 第6章の BOOT の発行元は「全て」で、v0.2.5 #51（異常による再起動は watchdog）は作品03 自身にも当てはまる。gw-01 は MQTT に初めてつながったとき、state（online）のあとに自分の名義で BOOT を1回出す（`detail.reset_reason` は必須、`detail.platform_reason` に判定の根拠）。boot\_id は上のとおり起動ごとに新しく、seq は event の通し番号を使う。再接続では state だけを出し、BOOT は出し直さない。
+
+判定は core の `boot::decide_reset_reason`（OS に触れない）、材料集めは adapters の `BootRecord`。状態ディレクトリ（履歴DB と同じ、本番は StateDirectory の `/var/lib/iot-gw`）に2つのファイルを置く。
+
+| ファイル | 書くとき | 読むとき |
+| --- | --- | --- |
+| `clean-shutdown`（正常停止の印） | SIGTERM・SIGINT で止まるとき、終了処理の最後（fsync、ディレクトリも fsync） | 起動時に有無を見てから消す（unlink のあとディレクトリを fsync） |
+| `os-boot-id`（前回の OS の起動の識別） | 起動時、いまの `/proc/sys/kernel/random/boot_id` を書く（一時ファイル → fsync → rename → ディレクトリを fsync） | 起動時、書き換える前に読む |
+
+リセット要因の対応表（上から順に当てはめる）：
+
+| 印 | 前回の OS の boot\_id | いまの OS の boot\_id | reset\_reason | platform\_reason |
+| --- | --- | --- | --- | --- |
+| あり | — | — | software | `clean_shutdown_marker` |
+| なし | 読めない（空・壊れている・通常ファイルでない・印の有無が読めない） | — | unknown | `record_unreadable` |
+| なし | 無い（初回） | — | power\_on | `no_previous_record` |
+| なし | ある | 読めない（/proc が無い環境を含む） | unknown | `os_boot_id_unreadable` |
+| なし | ある | 前回と同じ | watchdog | `same_os_boot` |
+| なし | ある | 前回と違う | power\_on | `new_os_boot` |
+
+意味：印がない＝正常停止の処理を通らずに終わった。OS が同じなら、プロセスの異常終了・ウォッチドッグ・systemd の強制停止（#51 により watchdog）。OS が違えば、電源断か OS の異常停止（power\_on）。ファイルの読み書きの誤りは起動を止めず、warn（`event=boot_record_error`）に出す。判定は `event=boot reset_reason=… platform_reason=…` としてログにも出す。
+
+この割り当てで区別できないこと：
+
+- 正常に止めてから OS を再起動したとき（`systemctl reboot` など）は、印が残るので software になる（意図した再起動として扱う）
+- 起動の途中で終了したとき（設定の誤り・履歴の復元の失敗）は印を書かないので、次の起動は同じ OS なら watchdog になる
+- macOS など /proc が無い環境では、印がなければ unknown になる（開発用。本番は Linux）
+
 ## 5. UART
 
 uart-io スレッドはバイト列とフレームの相互変換（COBS・CRC）だけを行い、エンベロープへの変換は core 上の `UartBridge` が行う。基本設計の「uart-rx が変換する」からの変更で、理由は次の3つ。
@@ -213,6 +243,7 @@ OS の差は adapters/platform と adapters/serial に閉じる。`#ifdef __linu
 | 温度・CPU・メモリ | `ISysInfoSource` | `ProcfsSysInfo(root)`：`{root}/sys/class/thermal/thermal_zone0/temp`、`/proc/stat`、`/proc/meminfo` | `FakeSysInfo`（固定値・設定で変更） | `ProcfsSysInfo` に fixture のディレクトリを渡し、macOS でも実行する |
 | ストレージ | 同上 | `statvfs` | `statvfs` | — |
 | シグナル | `SignalWatcher` | 全スレッドで SIGTERM・SIGINT・SIGHUP をブロックし、専用スレッドの `sigwait` で受けて inbound へ | 同じ | 結合：SIGHUP・SIGTERM を送る |
+| リセット要因の材料 | `BootRecord(dir, os_boot_id_path)` | 状態ディレクトリの印と `/proc/sys/kernel/random/boot_id` | 同じコード。/proc が無いので OS の起動は読めない | 単体：一時ディレクトリと偽の boot\_id ファイルで起動・停止の流れを再現する |
 | シリアル | `SerialPort` | termios、`cfmakeraw`、`poll` | 同じ。切断時の read の結果が違うので EIO・ENXIO・0 をすべて切断とする | 単体：`openpty` の対で送受信と切断を確かめる |
 | ログ | spdlog | 標準エラー出力に1行1イベント（`key=value`、msg\_id・cmd\_id 付き）。journald が拾う | 同じ | — |
 

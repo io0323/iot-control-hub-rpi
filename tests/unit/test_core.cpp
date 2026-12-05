@@ -27,7 +27,8 @@ class CoreTest : public ::testing::Test {
                                            "0badcafe",
                                            {},
                                            {},
-                                           {}},
+                                           {},
+                                           std::nullopt},
                       clock, ids};
 
   gw::core::Outputs rx(const u::Frame& frame) {

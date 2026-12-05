@@ -7,6 +7,7 @@ target_link_libraries(gw_sqlite3 PRIVATE Threads::Threads)
 
 # gw_core：OS 非依存（nlohmann/json と yaml-cpp だけを使う）
 add_library(gw_core STATIC
+  core/boot/ResetReason.cpp
   core/common/Clock.cpp
   core/common/Envelope.cpp
   core/common/Ids.cpp
@@ -47,6 +48,7 @@ add_library(gw_adapters STATIC
   adapters/mqtt/MosquittoClient.cpp
   adapters/mqtt/MqttIngest.cpp
   adapters/mqtt/SchemaValidator.cpp
+  adapters/platform/BootRecord.cpp
   adapters/platform/Notifier.cpp
   adapters/platform/SignalWatcher.cpp
   adapters/platform/SysInfo.cpp

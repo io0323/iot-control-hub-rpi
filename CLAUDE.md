@@ -2,7 +2,7 @@
 
 IoT ポートフォリオの作品03（C++ × Raspberry Pi、ゲートウェイ）。作品01（UART）・作品02（MQTT）のデータを集め、
 ルールで判断して指令を出し、作品04の要求を調停する。共通仕様は iot-common-spec（タグ v0.2.5）。
-Phase 6（systemd・自己監視・障害注入・負荷試験）まで済み。次は実機フェーズ（README「実機フェーズで残っていること」）。
+Phase 7（gw-01 の BOOT とリセット要因）まで済み。次は実機フェーズ（README「実機フェーズで残っていること」）。
 
 ## 正とするもの（食い違ったら上を優先する）
 1. iot-common-spec v0.2.5 の `docs/spec.md`・`schemas/`・`profiles/`・`uart/golden/` と、参照実装
@@ -47,7 +47,7 @@ Phase 6（systemd・自己監視・障害注入・負荷試験）まで済み。
 - 数値・コード値・上限は `src/core/common/Constants.h`・`Topics.h`・`core/uart/Mapping.h` に集める
 - core はどのキューにも try_push だけで入れる（D4）。受信スレッド → core の向きだけが待ってよい
 - 運用：READY=1 は MQTT の接続のあと（つながらなくても3秒）。WATCHDOG=1 は core のループが WatchdogSec の半分以内に
-  1周したときだけ（Supervisor）。パスワードは LoadCredential。ユニットは ProtectSystem=strict のまま動かす
+  1周したときだけ（Supervisor）。gw-01 の BOOT は state（online）のあとに1回、reset_reason は状態ディレクトリの正常停止の印と OS の boot_id で決める（詳細設計 第4章）。パスワードは LoadCredential。ユニットは ProtectSystem=strict のまま動かす
 - 追跡のログ（NFR-08）：`event=mqtt_in msg_id`、`event=rule_fired ... trigger_msg_id`、`event=cmd_issued cmd_id ... trigger_msg_id`、
   `event=mqtt_out kind=cmd cmd_id`。負荷試験がこの形で延滞を求めるので、変えるなら tests/load も直す
 - Docker：このリポジトリのイメージ・ビルドキャッシュ以外（ほかのプロジェクトのイメージ・ボリューム）には触らない

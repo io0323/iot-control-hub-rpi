@@ -11,6 +11,7 @@ target_compile_definitions(gw_test_support INTERFACE
 add_executable(gw_unit_tests
   unit/test_admin.cpp
   unit/test_arbiter.cpp
+  unit/test_boot.cpp
   unit/test_bounded_queue.cpp
   unit/test_clock_ids.cpp
   unit/test_cobs_crc.cpp

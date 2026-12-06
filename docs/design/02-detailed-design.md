@@ -186,6 +186,27 @@ uart-io スレッドはバイト列とフレームの相互変換（COBS・CRC�
 3. `request_state` が立ったら GET\_STATUS を uart-out へ。Phase 1 は毎秒1件の上限だけ守る最小の送信器で送り、再送と未完了4件の制限は Phase 3 の CommandManager に任せる
 4. 破棄は理由ごとに数える（crc\_mismatch、awaiting\_state、unknown\_cmd\_ref、unknown\_value、not\_converted など）
 
+### 生存確認と online への戻し方（v0.2.6 #56、Phase 8）
+
+UART デバイス（mcu-c-01）の状態は `LivenessMonitor` が持ち、遷移は core（`Core::on_uart`・`apply_liveness`）が決める。生存の証拠にするのは**復号できたフレーム**（COBS・CRC・長さ・種別が正しいもの）だけで、`FrameCodec` が `Discarded`（cobs\_invalid・too\_short・crc\_mismatch・length\_mismatch・unknown\_type・payload\_size・args\_size）にしたものは、生存確認の更新にも回復にも使わない。
+
+| 今の状態 | きっかけ | 次の状態 | 出すもの |
+| --- | --- | --- | --- |
+| 未観測 | 最初のフレーム（STATE 以外） | 未観測（STATE待ち） | GET\_STATUS（`request_state`、起動直後。最初の CMD より前に HEARTBEAT を送っている：#57） |
+| 未観測・offline | STATE | online | online の state（bridged\_by 付き・retain）→ offline からなら DEVICE\_ONLINE |
+| online | 最後の有効なフレームから2秒 | suspect | なし |
+| suspect | 有効なフレーム | online | なし |
+| online・suspect | 最後の有効なフレームから3秒、または `UartLinkDown` | offline | offline の state（bridged\_by 付き・retain、seq を進めない）→ DEVICE\_OFFLINE |
+| offline | 有効なフレーム（STATE 以外） | offline のまま | 回復の GET\_STATUS（下記） |
+
+offline からの回復（#56）：
+
+- 回復の GET\_STATUS は普段の指令（`CommandManager`、priority auto、`check_online=false`）で、ACK まで2秒・同じ cmd\_ref で最大3回再送する。core は出した cmd\_id を `uart_recovery_cmd_` に持ち、それが終わる（ACK・再送切れ）までは重ねて出さない。終わったのに STATE が来ていなければ、次の有効なフレームでもう一度求める（STATE が返れば最長8秒で online）。フレームが来なければ求めない
+- STATE を受けるまでは offline のまま。その間の変換は `UartBridge` に任せる：uptime\_ms が減っていなければ同じ起動として TELEMETRY・EVENT・ACK を変換し、減っていれば STATE待ち（#23）で破棄する。再起動を検知して `UartBridge` が GET\_STATUS を求めたときは、それを回復の GET\_STATUS として扱う
+- STATE を受けたら、online の state を発行してから DEVICE\_ONLINE を出す（第6章・第7章の順。Phase 7 までは逆だった）
+- シリアルポートの切断（`UartLinkDown`）で offline にした場合も、再オープン後の最初の有効なフレームから同じ流れで戻す
+- 起動直後の GET\_STATUS を使い切ったときは、`UartBridge` の規則どおり STATE（定期または次の再起動の検知）を待つ（代役 gw\_01\_lite と同じ。#56 の「次の有効なフレームで再び求める」は offline からの回復の決め事）
+
 ### 送信と接続
 
 - HEARTBEAT は core の1秒タイマーで作り、uart-out に入れる。uptime\_ms は自分の起動からの steady 時間

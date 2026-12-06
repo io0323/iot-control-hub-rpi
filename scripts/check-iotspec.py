@@ -3,10 +3,13 @@
 uv は版番号が同じだと前に作ったパッケージを使い回すことがあるので、イメージを作るときに確かめる
 （deploy/Dockerfile.dev）。v0.2.3 #48：SYSTEM_MODE_CHANGED の detail.from・to が必須。
 v0.2.5 #52：BOOT の detail.platform_reason は空でない文字列。
+v0.2.6 #56〜#58：契約テストの gw-01 に startup_heartbeat_get_status・uart_recovery_get_status・boot_after_online。
 """
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 
 from iotspec.schema import validate
@@ -37,10 +40,21 @@ def main() -> int:
         problems.append("platform_reason 付きの BOOT を拒否する（#52）")
     if not validate(event("BOOT", {"reset_reason": "power_on", "platform_reason": ""})):
         problems.append("BOOT の platform_reason を検査しない（#52）")
+    contract = shutil.which("iotspec-contract")
+    listed = (
+        subprocess.run(
+            [contract, "--role", "gw-01", "--list"], capture_output=True, text=True, check=False
+        ).stdout
+        if contract
+        else ""
+    )
+    for name in ("startup_heartbeat_get_status", "uart_recovery_get_status", "boot_after_online"):
+        if f"{name}:" not in listed:
+            problems.append(f"契約テストの gw-01 に {name} がない（v0.2.6）")
     for p in problems:
         print(f"iotspec の版が古い: {p}", file=sys.stderr)
     if not problems:
-        print("iotspec：#47・#48・#52 の検査あり")
+        print("iotspec：#47・#48・#52・#56〜#58 の検査あり")
     return 1 if problems else 0
 
 

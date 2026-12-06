@@ -160,6 +160,8 @@ struct Outputs {
 struct CoreStats {
   std::uint64_t uart_frames = 0;
   std::uint64_t get_status_requested = 0;
+  std::uint64_t uart_recovery_requested =
+      0;  // offline からの回復で STATE を求めた回数（v0.2.6 #56）
   std::uint64_t uart_offline_published = 0;
   std::uint64_t mqtt_received = 0;
   std::uint64_t mqtt_duplicates = 0;
@@ -254,7 +256,9 @@ class Core {
   void publish_gw_event(const std::string& code, const std::string& severity, Json detail,
                         Outputs& out);
   void publish_uart_offline(Outputs& out);
-  void queue_get_status(Outputs& out);
+  std::string queue_get_status(Outputs& out);
+  // offline にした UART デバイスから有効なフレームを受けた：GET_STATUS で STATE を求める（v0.2.6 #56）
+  void request_uart_recovery(const std::optional<std::string>& requested, Outputs& out);
   // 指令の出力（UART・MQTT の cmd・終端）と request/ack を Outputs に移す
   void flush(command::CommandOutputs& cmd_out, std::vector<command::RequestAck>& acks,
              Outputs& out);
@@ -322,6 +326,8 @@ class Core {
   std::unique_ptr<rules::RuleContext> rule_view_;  // RuleView（CoreRules.cpp）
   UtcOffsetFn utc_offset_;
   bool mqtt_connected_ = false;
+  // 回復のために出した GET_STATUS の cmd_id。終わる（ACK・再送切れ）か STATE を受けたら消す（#56）
+  std::optional<std::string> uart_recovery_cmd_;
   bool boot_published_ = false;                         // gw-01 の BOOT は起動ごとに1回
   std::vector<mode::ModeChange> pending_mode_changes_;  // 承認の hook が積み、flush が発行する
   std::map<std::string, std::uint64_t> admin_requests_;  // gwctl cmd の request_id → 管理要求の id

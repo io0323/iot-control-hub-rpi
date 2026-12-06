@@ -3,6 +3,30 @@
 作品03（iot-control-hub-rpi、gw-01）の変更の記録。版は CMake の `VERSION` とタグ `vX.Y.Z` で、マージ後に io が付ける。
 v0.9.2 までの変更は各 PR（#1〜#10）を参照。
 
+## v0.9.4（Phase 8：共通仕様 v0.2.6 への追随）
+
+共通仕様 v0.2.6（CR-1〜5、open-questions #54〜#58）に合わせる。作品03 で直したのは CR-3（#56）。
+
+### 変更
+
+- 共通仕様とキットを v0.2.6 にした（IOTSPEC_REF。開発用コンテナが新しいチェックを持つことを scripts/check-iotspec.py で確かめる）
+- **CR-3（#56）**：回線断で offline にした UART デバイスから有効なフレーム（COBS・CRC・長さ・種別が正しいもの）を
+  再び受けたら GET_STATUS で STATE を求め、STATE を受けるまでは offline のまま。STATE で online の state を出してから DEVICE_ONLINE。
+  GET_STATUS は2秒・最大3回の再送で、終わったのに STATE が来なければ次の有効なフレームで求め直す。壊れたフレームでは動かない。
+  シリアルポートの切断で offline にした場合も同じ。対応は詳細設計 第5章「生存確認と online への戻し方」
+- STATE で online に戻すとき、DEVICE_ONLINE を online の state より先に出していたのを、state → DEVICE_ONLINE の順に直した
+- ログ：回復の GET_STATUS を出すと `event=uart_recovery device=… cmd_id=…`
+
+### 確かめたこと（変更なし）
+
+- CR-2（#55）：再送切れは failed／`target_offline`（キットに検査はなく、自前の単体・結合テスト）
+- CR-4（#57）：起動後、最初の CMD より前に HEARTBEAT、最初の CMD は GET_STATUS（キットの startup_heartbeat_get_status）
+- CR-5（#58）：gw-01 の BOOT は state（online）のあとに1回（キットの boot_after_online）
+
+### テスト
+
+- 単体：CoreRecoveryTest（5件）。結合：tests/integration/test_uart_recovery.py。契約テスト v0.2.6 の gw-01 全10件
+
 ## v0.9.3（Phase 7：gw-01 の BOOT）
 
 共通仕様 第6章（BOOT の発行元「全て」）・v0.2.5 #51（「作品03自身にも当てる」）に合わせる。

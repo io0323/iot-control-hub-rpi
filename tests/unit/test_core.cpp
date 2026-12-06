@@ -134,11 +134,11 @@ TEST_F(CoreTest, OfflineThreeSecondsAfterLastFrameThenOnlineOnState) {
   EXPECT_EQ(offline["seq"], 1);                     // seq を進めない
   EXPECT_TRUE(advance(Millis{5000}).mqtt.empty());  // 2度は出さない
   const auto back = rx(u::State{1, 0x0102, 0x7F3A9C01, 1000});
-  ASSERT_EQ(mqtt(back).size(), 2U);  // DEVICE_ONLINE と online の state
-  EXPECT_EQ(mqtt(back)[0]["payload"]["code"], "DEVICE_ONLINE");
-  EXPECT_EQ(mqtt(back)[0]["payload"]["severity"], "info");
-  EXPECT_EQ(mqtt(back)[1]["payload"]["status"], "online");
-  EXPECT_EQ(mqtt(back)[1]["seq"], 1);
+  ASSERT_EQ(mqtt(back).size(), 2U);  // online の state のあとに DEVICE_ONLINE（v0.2.6 #56）
+  EXPECT_EQ(mqtt(back)[0]["payload"]["status"], "online");
+  EXPECT_EQ(mqtt(back)[0]["seq"], 1);
+  EXPECT_EQ(mqtt(back)[1]["payload"]["code"], "DEVICE_ONLINE");
+  EXPECT_EQ(mqtt(back)[1]["payload"]["severity"], "info");
 }
 
 TEST_F(CoreTest, CorruptFramesDoNotKeepTheLinkAlive) {
@@ -192,4 +192,132 @@ TEST_F(CoreTest, RequeuedCmdIsSentAgainAfterOneSecond) {
   const auto later = advance(Millis{1000});
   ASSERT_EQ(cmds(later).size(), 1U);
   EXPECT_EQ(cmds(later)[0], cmds(out)[0]);
+}
+
+// ---- v0.2.6 #56（CR-3）：offline にした UART デバイスを STATE で online に戻す
+
+namespace {
+
+class CoreRecoveryTest : public CoreTest {
+ protected:
+  // STATE で online → 3秒途絶えて offline（offline の state と DEVICE_OFFLINE）
+  void go_offline() {
+    (void)core.start();
+    (void)rx(u::State{0, 0x0102, 0x7F3A9C01, 1000});
+    (void)advance(Millis{2000});
+    ASSERT_EQ(mqtt(advance(Millis{1000})).size(), 2U);
+    ASSERT_EQ(status(), gw::core::device::DeviceStatus::kOffline);
+  }
+  std::optional<gw::core::device::DeviceStatus> status() {
+    return core.registry().find("mcu-c-01")->status;
+  }
+  // 受信のあと1秒（UART の送信枠）までに出た GET_STATUS
+  std::vector<u::Cmd> get_status(const gw::core::Outputs& first) {
+    auto all = cmds(first);
+    for (const auto& c : cmds(advance(Millis{1000}))) {
+      all.push_back(c);
+    }
+    std::erase_if(all, [](const u::Cmd& c) { return c.op != 0x10; });
+    return all;
+  }
+  static bool has_online(const std::vector<json>& messages) {
+    return std::any_of(messages.begin(), messages.end(), [](const json& m) {
+      return m["payload"].value("status", "") == "online" ||
+             m["payload"].value("code", "") == "DEVICE_ONLINE";
+    });
+  }
+};
+
+}  // namespace
+
+TEST_F(CoreRecoveryTest, ValidFrameAsksStateAndStaysOfflineUntilStateThenStateThenDeviceOnline) {
+  go_offline();
+  const auto back = rx(u::Telemetry{1, 5000, 2400, 0, 1, 0});  // 同じ起動（uptime_ms は減らない）
+  const auto converted = mqtt(back);
+  ASSERT_EQ(converted.size(), 1U);  // STATE 待ちの間も同じ起動の TELEMETRY は変換する
+  EXPECT_EQ(converted[0]["schema"], "iot.v1.telemetry");
+  const auto asked = get_status(back);
+  ASSERT_EQ(asked.size(), 1U);
+  EXPECT_EQ(core.stats().uart_recovery_requested, 1U);
+  // 待つ間：offline のまま、新しい GET_STATUS を重ねて出さない（出るのは同じ cmd_ref の再送だけ）
+  for (int i = 0; i < 3; ++i) {
+    const auto hb = rx(u::Heartbeat{static_cast<std::uint16_t>(i + 1), 5100U + i});
+    EXPECT_FALSE(has_online(mqtt(hb)));
+    for (const auto& c : get_status(hb)) {
+      EXPECT_EQ(c.cmd_ref, asked[0].cmd_ref);
+    }
+  }
+  EXPECT_EQ(status(), gw::core::device::DeviceStatus::kOffline);
+  // STATE：online の state（bridged_by 付き・retain）→ DEVICE_ONLINE の順
+  const auto state = rx(u::State{1, 0x0102, 0x7F3A9C01, 1000});
+  const auto published = mqtt(state);
+  ASSERT_EQ(published.size(), 2U);
+  EXPECT_EQ(published[0]["schema"], "iot.v1.state");
+  EXPECT_EQ(published[0]["payload"]["status"], "online");
+  EXPECT_EQ(published[0]["payload"]["bridged_by"], "gw-01");
+  EXPECT_TRUE(state.mqtt[0].retain);
+  EXPECT_EQ(published[1]["payload"]["code"], "DEVICE_ONLINE");
+  EXPECT_EQ(published[1]["payload"]["detail"]["device_id"], "mcu-c-01");
+  EXPECT_EQ(status(), gw::core::device::DeviceStatus::kOnline);
+}
+
+TEST_F(CoreRecoveryTest, RebootDuringOutageDropsFramesUntilState) {
+  go_offline();
+  (void)rx(u::Heartbeat{1, 5000});
+  (void)advance(Millis{1000});
+  const auto rebooted = rx(u::Telemetry{1, 100, 2400, 0, 1, 0});  // uptime_ms の減少
+  EXPECT_TRUE(mqtt(rebooted).empty());                            // STATE待ち（#23）で破棄
+  EXPECT_EQ(status(), gw::core::device::DeviceStatus::kOffline);
+  const auto state = mqtt(rx(u::State{0, 0x0102, 0x12345678, 1000}));  // 新しい boot_id
+  ASSERT_EQ(state.size(), 2U);
+  EXPECT_EQ(state[0]["boot_id"], "12345678");
+  EXPECT_EQ(state[1]["payload"]["code"], "DEVICE_ONLINE");
+}
+
+TEST_F(CoreRecoveryTest, ExhaustedGetStatusStaysOfflineAndAsksAgainOnTheNextValidFrame) {
+  go_offline();
+  const auto first = get_status(rx(u::Heartbeat{1, 5000}));
+  ASSERT_EQ(first.size(), 1U);
+  // ACK が来ない：同じ cmd_ref で2秒ごとに3回再送して TIMED_OUT。その間のフレームでは求め直さない
+  std::vector<u::Cmd> resent;
+  for (int i = 0; i < 4; ++i) {
+    for (const auto& c : cmds(advance(Millis{2000}))) {
+      resent.push_back(c);
+    }
+    if (i < 3) {
+      EXPECT_TRUE(cmds(rx(u::Heartbeat{static_cast<std::uint16_t>(i + 2), 6000U + i})).empty());
+    }
+  }
+  ASSERT_EQ(resent.size(), 3U);
+  for (const auto& c : resent) {
+    EXPECT_EQ(c.cmd_ref, first[0].cmd_ref);
+  }
+  EXPECT_EQ(status(), gw::core::device::DeviceStatus::kOffline);  // 使い切っても offline のまま
+  EXPECT_TRUE(cmds(advance(Millis{3000})).empty());  // フレームが来なければ求めない
+  const auto again = get_status(rx(u::Heartbeat{9, 9000}));  // 次の有効なフレーム
+  ASSERT_EQ(again.size(), 1U);
+  EXPECT_NE(again[0].cmd_ref, first[0].cmd_ref);
+  EXPECT_EQ(core.stats().uart_recovery_requested, 2U);
+}
+
+TEST_F(CoreRecoveryTest, CorruptFramesNeitherAskStateNorBringItBack) {
+  go_offline();
+  for (const auto* reason : {"crc_mismatch", "cobs_invalid", "length_mismatch", "unknown_type"}) {
+    const auto out = core.step(
+        gw::core::UartReceived{u::Decoded{u::Discarded{reason, "", {}}}, clock.system_now()});
+    EXPECT_TRUE(get_status(out).empty()) << reason;
+    EXPECT_FALSE(has_online(mqtt(out))) << reason;
+  }
+  EXPECT_EQ(core.stats().uart_recovery_requested, 0U);
+  EXPECT_EQ(status(), gw::core::device::DeviceStatus::kOffline);
+}
+
+TEST_F(CoreRecoveryTest, LinkDownIsRecoveredTheSameWay) {
+  (void)core.start();
+  (void)rx(u::State{0, 0x0102, 0x7F3A9C01, 1000});
+  (void)core.step(gw::core::UartLinkDown{});
+  ASSERT_EQ(status(), gw::core::device::DeviceStatus::kOffline);
+  (void)core.step(gw::core::UartLinkUp{});
+  EXPECT_EQ(get_status(rx(u::Heartbeat{1, 5000})).size(), 1U);
+  EXPECT_EQ(status(), gw::core::device::DeviceStatus::kOffline);
 }

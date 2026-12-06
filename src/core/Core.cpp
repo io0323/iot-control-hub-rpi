@@ -119,22 +119,31 @@ bool Core::device_online(const std::string& device_id) const {
 void Core::on_uart(const UartReceived& msg, Outputs& out) {
   ++stats_.uart_frames;
   const auto& uart_id = config_.uart_profile.device_id;
-  if (std::holds_alternative<uart::Frame>(msg.decoded)) {
-    // 復号できたフレームなら何でも生存確認を更新する。最初の受信までは数えない（open-questions #3）
+  // 復号できたフレーム（COBS・CRC・長さ・種別が正しい）だけを回線が生きている証拠にする。
+  // 壊れたフレーム（Discarded）は生存確認も回復も動かさない（open-questions #3、v0.2.6 #56）
+  const auto* frame = std::get_if<uart::Frame>(&msg.decoded);
+  const auto* info = registry_.find(uart_id);
+  const bool recovering = frame != nullptr && !std::holds_alternative<uart::State>(*frame) &&
+                          info != nullptr && info->status == device::DeviceStatus::kOffline;
+  if (frame != nullptr) {
     liveness_.uart_frame(uart_id, clock_.steady_now());
   }
   auto result = bridge_.receive(msg.decoded, msg.received_at);
+  bool back_online = false;
   if (result.envelope) {
     const auto& env = *result.envelope;
-    if (env.schema == "iot.v1.state" && env.payload["status"] == "online") {
-      apply_liveness(liveness_.set_status(uart_id, device::DeviceStatus::kOnline), out);
-    }
+    back_online = env.schema == "iot.v1.state" && env.payload["status"] == "online";
     // UART 由来の電文も台帳に入れる（重複・時刻ずれは判定しない：作品03 自身が作ったもの）
     const auto message = env.to_json();
     apply_message(message, env.kind(), msg.received_at, false, out);
     publish(env, out);
     if (env.kind() == kKindEvent) {
       record_event(message, out);
+    }
+    if (back_online) {
+      // STATE で online に戻す。online の state を出したあとに DEVICE_ONLINE（v0.2.6 #56）
+      uart_recovery_cmd_.reset();
+      apply_liveness(liveness_.set_status(uart_id, device::DeviceStatus::kOnline), out);
     }
     if (env.kind() == kKindCmdAck) {
       command::CommandOutputs cmd_out;
@@ -160,9 +169,30 @@ void Core::on_uart(const UartReceived& msg, Outputs& out) {
     flush(cmd_out, acks, out);
   }
   schedule_uart_liveness();
+  std::optional<std::string> requested;
   if (result.request_state) {
-    queue_get_status(out);
+    requested = queue_get_status(out);  // 起動直後・再起動の検知（STATE待ち、#23）
   }
+  if (recovering) {
+    request_uart_recovery(requested, out);
+  }
+}
+
+void Core::request_uart_recovery(const std::optional<std::string>& requested, Outputs& out) {
+  // STATE を受けるまでは offline のまま。同じ起動（uptime_ms が減っていない）なら変換は UartBridge が
+  // 続け、減っていれば STATE待ちで破棄する。GET_STATUS は普段の指令と同じ2秒・最大3回の再送で、
+  // 終わった（ACK・再送切れ）のに STATE が来ていなければ、次の有効なフレームでもう一度求める
+  if (requested) {
+    uart_recovery_cmd_ = requested;  // UartBridge が求めた GET_STATUS をそのまま使う
+    return;
+  }
+  if (uart_recovery_cmd_) {
+    return;  // まだ終わっていない
+  }
+  ++stats_.uart_recovery_requested;
+  uart_recovery_cmd_ = queue_get_status(out);
+  out.logs.push_back("event=uart_recovery device=" + config_.uart_profile.device_id +
+                     " cmd_id=" + *uart_recovery_cmd_);
 }
 
 void Core::schedule_uart_liveness() {
@@ -338,17 +368,18 @@ void Core::apply_liveness(const std::optional<device::LivenessChange>& change, O
 
 // ------------------------------------------------------------ 指令と要求
 
-void Core::queue_get_status(Outputs& out) {
+std::string Core::queue_get_status(Outputs& out) {
   // STATE を求める GET_STATUS：cmd_id を採番する普通の指令（priority auto、open-questions #2）。
   // STATE 待ちの間（まだ online でない）にも送る
   ++stats_.get_status_requested;
   command::CommandOutputs cmd_out;
   std::vector<command::RequestAck> acks;
   Json payload{{"op", "get_status"}, {"priority", "auto"}};
-  commands_.submit(command::CommandManager::Submit{config_.uart_profile.device_id,
-                                                   std::move(payload), "", false},
-                   cmd_out);
+  auto cmd_id = commands_.submit(command::CommandManager::Submit{config_.uart_profile.device_id,
+                                                                 std::move(payload), "", false},
+                                 cmd_out);
   flush(cmd_out, acks, out);
+  return cmd_id;
 }
 
 std::optional<std::string> Core::apply_owner_change(const command::OwnerChange& change,
@@ -387,6 +418,9 @@ void Core::flush(command::CommandOutputs& cmd_out, std::vector<command::RequestA
   // 終端に達した指令 → request の最終結果・COMMAND_FAILED（処理中に増えることがある）
   for (std::size_t i = 0; i < cmd_out.finished.size(); ++i) {
     const auto cmd = cmd_out.finished[i];
+    if (uart_recovery_cmd_ == cmd.cmd_id) {
+      uart_recovery_cmd_.reset();  // 次の有効なフレームで、STATE をもう一度求められる（#56）
+    }
     requests_.on_command_finished(cmd, now, acks, cmd_out);
     out.logs.push_back("event=cmd_finished cmd_id=" + cmd.cmd_id + " target=" + cmd.target +
                        " op=" + cmd.payload.value("op", "") +

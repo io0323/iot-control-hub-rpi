@@ -2,7 +2,9 @@
 // 対応する Python：iotspec.sim.devices.gw_01_lite（_send_uart_cmds・_transmit・_on_ack）
 //
 // - 状態：ISSUED → SENT → ACCEPTED → DONE。ほかに REJECTED・FAILED・TIMED_OUT（終端）
-// - ACK を2秒待ち、同じ cmd_id（UART は同じ cmd_ref）で最大3回再送する。上限で TIMED_OUT
+// - ACK を2秒待ち、同じ cmd_id（UART は同じ cmd_ref）で最大3回再送する。UART は上限で TIMED_OUT
+// - MQTT の cmd には最初の送信で expires_at＝最初の送信＋10秒を付け、再送も同じ値。TIMED_OUT は
+//   最初の送信＋12秒（expires_at＋余裕2秒）の後で、それまでに届いた ack は使う（v0.2.7 #60）
 // - UART（作品01）は毎秒1件（再送を含み、再送を優先）・未完了4件まで。超えた分は送信待ち
 // - 送信待ちの置き換えは、同じ所有者（owner）・同じ対象どうしだけ（open-questions #21）
 // - expires_at は最初の送信の前だけ検査する（#43）。過ぎていたら送らず REJECTED（expired）。
@@ -55,6 +57,7 @@ struct CommandRecord {  // NOLINT(bugprone-exception-escape)：JSON の既定値
   CmdState state = CmdState::kIssued;
   int attempts = 0;  // 送信回数（初回を含む）
   std::optional<SteadyTime> sent_at;
+  std::optional<SteadyTime> first_sent_at;  // MQTT：TIMED_OUT は最初の送信＋12秒（#60）
   std::optional<std::uint16_t> cmd_ref;
   std::string owner;   // 置き換えの単位（空なら置き換えない）
   std::string reason;  // REJECTED・FAILED・TIMED_OUT の理由
@@ -167,6 +170,7 @@ class CommandManager {
                    CommandOutputs& out);
   [[nodiscard]] bool expired(const CommandRecord& r) const;
   [[nodiscard]] bool slot_free(SteadyTime now) const;
+  [[nodiscard]] static std::optional<SteadyTime> mqtt_deadline(const CommandRecord& r);
   void pump_uart(SteadyTime now, CommandOutputs& out);
   bool transmit_uart(CommandRecord& r, SteadyTime now, CommandOutputs& out);
   void transmit_mqtt(CommandRecord& r, SteadyTime now, CommandOutputs& out);

@@ -304,14 +304,19 @@ TEST_F(CoreRequestTest, TimeoutIsFailedTargetOfflineWithCommandFailed) {
   const auto cmd_id = cmds(out)[0]["cmd_id"];
   int resends = 0;
   std::vector<Published> last;
-  for (int i = 0; i < 4; ++i) {
+  const auto expires = cmds(out)[0]["expires_at"];  // 最初の送信＋10秒（v0.2.7 #60）
+  for (int i = 0; i < 3; ++i) {
     last = advance(Millis{2000});
     for (const auto& c1 : cmds(last)) {
       EXPECT_EQ(c1["cmd_id"], cmd_id);
+      EXPECT_EQ(c1["expires_at"], expires);
       ++resends;
     }
   }
   EXPECT_EQ(resends, 3);
+  // 再送を使い切っても、failed は最初の送信＋12秒（expires_at＋2秒）までは返さない
+  EXPECT_TRUE(acks(advance(Millis{5999})).empty());
+  last = advance(Millis{1});
   ASSERT_EQ(acks(last).size(), 1U);
   EXPECT_EQ(acks(last)[0]["status"], "failed");
   EXPECT_EQ(acks(last)[0]["reason"], "target_offline");

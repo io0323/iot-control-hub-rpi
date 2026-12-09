@@ -319,7 +319,7 @@ async def test_request_flow_rejection_and_unresponsive_device(
     assert [a["status"] for a in buzzer][0] == "rejected"
     assert buzzer[0]["reason"] == "not_permitted"
     assert "cmd_id" not in buzzer[0]
-    # 応答しないデバイス：2秒×4回で TIMED_OUT → failed（target_offline、open-questions #22）
+    # 応答しないデバイス：2秒×4回送り、最初の送信＋12秒（expires_at＋2秒、v0.2.7 #60）で TIMED_OUT → failed（target_offline、#22）
     for key in (("set_actuator", "pump"), ("set_mode", None), ("set_actuator", "led_grow")):
         statuses = acks[by_target[key]]
         _assert_accepted_then(statuses, "failed")
@@ -335,4 +335,9 @@ async def test_request_flow_rejection_and_unresponsive_device(
     for c in cmds:
         per_cmd[c["cmd_id"]] = per_cmd.get(c["cmd_id"], 0) + 1
     assert sorted(per_cmd.values()) == [4, 4, 4], per_cmd
+    # どの cmd にも expires_at があり、再送も同じ値（v0.2.7 #60）
+    expires: dict[str, set[str]] = {}
+    for c in cmds:
+        expires.setdefault(c["cmd_id"], set()).add(c.get("expires_at"))
+    assert all(len(v) == 1 and None not in v for v in expires.values()), expires
     assert int(stats["cmd_timed_out"]) == 3

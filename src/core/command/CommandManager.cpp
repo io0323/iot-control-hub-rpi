@@ -12,6 +12,8 @@ namespace {
 
 constexpr std::chrono::seconds kUartAckTimeout{constants::kUartAckTimeoutS};
 constexpr std::chrono::seconds kMqttAckTimeout{constants::kCmdAckTimeoutS};
+constexpr std::chrono::seconds kMqttExpiresAfter{constants::kCmdExpiresAfterS};
+constexpr std::chrono::seconds kMqttTimedOutAfter{constants::kCmdTimedOutAfterS};
 
 }  // namespace
 
@@ -184,6 +186,11 @@ bool CommandManager::slot_free(SteadyTime now) const {
 }
 
 void CommandManager::transmit_mqtt(CommandRecord& r, SteadyTime now, CommandOutputs& out) {
+  if (r.attempts == 0) {
+    // 期限：最初の送信＋10秒。再送は同じ payload（同じ cmd_id・同じ expires_at）を送る（v0.2.7 #60）
+    r.first_sent_at = now;
+    r.payload["expires_at"] = format_ts(clock_.system_now() + kMqttExpiresAfter);
+  }
   out.mqtt.push_back(CommandOutputs::Publish{r.target, r.payload});
   ++stats_.mqtt_sent;
   if (r.attempts > 0) {
@@ -346,15 +353,14 @@ void CommandManager::on_timer(SteadyTime now, CommandOutputs& out) {
   // MQTT の再送とタイムアウト
   std::vector<std::string> due;
   for (const auto& [cmd_id, r] : active_) {
-    const auto* sent = opt_ptr(r.sent_at);
-    if (r.route == Route::kMqtt && r.state == CmdState::kSent && sent != nullptr &&
-        now - *sent >= kMqttAckTimeout) {
+    if (const auto at = mqtt_deadline(r); at && now >= *at) {
       due.push_back(cmd_id);
     }
   }
   for (const auto& cmd_id : due) {
     auto& r = active_.at(cmd_id);
     if (r.attempts > constants::kCmdMaxRetries) {
+      // 再送を使い切り、expires_at＋余裕も過ぎた：もう実行されない（#60）
       finish(cmd_id, CmdState::kTimedOut, std::string{kReasonTimeout}, out);
     } else {
       transmit_mqtt(r, now, out);
@@ -440,15 +446,29 @@ std::optional<SteadyTime> CommandManager::next_deadline() const {
     }
   }
   for (const auto& [cmd_id, r] : active_) {
-    const auto* sent = opt_ptr(r.sent_at);
-    if (r.route == Route::kMqtt && r.state == CmdState::kSent && sent != nullptr) {
-      consider(*sent + kMqttAckTimeout);
+    if (const auto at = mqtt_deadline(r)) {
+      consider(*at);
     }
   }
   for (const auto& k : keeps_) {
     consider(k.next_at);
   }
   return next;
+}
+
+std::optional<SteadyTime> CommandManager::mqtt_deadline(const CommandRecord& r) {
+  // ack を待っている MQTT の cmd の次の時刻：再送が残っていれば最後の送信＋2秒、
+  // 使い切っていれば最初の送信＋12秒（TIMED_OUT）
+  const auto* sent = opt_ptr(r.sent_at);
+  const auto* first = opt_ptr(r.first_sent_at);
+  if (r.route != Route::kMqtt || r.state != CmdState::kSent || sent == nullptr ||
+      first == nullptr) {
+    return std::nullopt;
+  }
+  if (r.attempts > constants::kCmdMaxRetries) {
+    return *first + kMqttTimedOutAfter;
+  }
+  return *sent + kMqttAckTimeout;
 }
 
 const CommandRecord* CommandManager::find(const std::string& cmd_id) const {

@@ -16,7 +16,7 @@ on:
         default: "3600"
 
 env:
-  IOTSPEC_REF: v0.2.6   # cmake/IotSpec.cmake と同じでなければ失敗する（scripts/check-iotspec-ref.sh）
+  IOTSPEC_REF: v0.2.7   # cmake/IotSpec.cmake と同じでなければ失敗する（scripts/check-iotspec-ref.sh）
 
 jobs:
   build-test:

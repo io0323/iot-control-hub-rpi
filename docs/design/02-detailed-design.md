@@ -254,6 +254,19 @@ class IMqttClient {
 
 コールバックでは JSON のパースとスキーマ検証だけを行い、`Inbound::Mqtt{topic, envelope, received_at, retained}` を inbound に入れる。不正なものは理由ごとに数えて捨て、同じ発信元からのログは10秒に1回に抑える。重複・stale・欠番の判定は core（Phase 2）。
 
+### 指令の期限と TIMED\_OUT（v0.2.7 #60・#63、Phase 9）
+
+`CommandManager` の再送と失敗の時刻は、経路で分ける（共通仕様 第4章「区間ごとの約束」「指令の期限と、失敗と返したあとの実行」）。
+
+| 経路 | expires\_at | 再送 | TIMED\_OUT（要求元には failed／target\_offline） |
+| --- | --- | --- | --- |
+| MQTT のデバイス（cmd） | 最初の送信のときに system 時刻＋10秒（`kCmdExpiresAfterS`）を payload に入れる。再送は同じ payload を送るので同じ値 | ack まで2秒、同じ cmd\_id で最大3回（0・2・4・6秒） | 最初の送信（steady）＋12秒（`kCmdTimedOutAfterS`＝expires\_at＋余裕2秒）の後。それまでに届いた ack（done・rejected など）を使う |
+| UART（CMD フレーム） | 付けない（#63。フレームの形式に期限の欄がなく、作品01 は再送の時間を超えて CMD を残さない） | ACK まで2秒、同じ cmd\_ref で最大3回 | 最初の送信＋8秒（変えない） |
+
+- 最初の送信の前の期限の検査（呼び出し側が expires\_at を渡したときだけ。#40・#43）はそのまま残す。本番の request・ルールは expires\_at を渡さない
+- ルールの hold の送り直し（`keep`）は毎回新しい cmd\_id の cmd なので、それぞれの最初の送信から新しい expires\_at を付ける。request のリースは更新しない（v0.2.7 #59、このリポジトリの #23）
+- 待つ時間：gwctl cmd は最終結果を最大15秒待つ（#46）ので、12秒の TIMED\_OUT はその中に収まる。作品04 の request は受理（accepted）をすぐ返し、最終結果は60秒まで待たれる
+
 ## 7. プラットフォームの抽象化
 
 OS の差は adapters/platform と adapters/serial に閉じる。`#ifdef __linux__` を書いてよいのはこの2か所だけとし、core には置かない。

@@ -272,7 +272,7 @@ class IMqttClient {
 - 最初の送信で system 時刻を1回だけ読み（`CommandRecord::first_sent_ts`）、cmd の ts・expires\_at（＋10秒）・TIMED\_OUT の期限（＋12秒）をすべてこの値から作る。再送の cmd の ts はその送信で読んだ値
 - 待つのは steady（`first_sent_at`＋12秒）。期限が来たら、TIMED\_OUT にする直前に system 時刻でも `first_sent_ts`＋12秒を過ぎたかを確かめ、まだなら残りの時間（`timeout_recheck_at`）を待ち直す。待ち直しの間に届いた ack は使う
 - TIMED\_OUT を確かめた system 時刻を `finished_ts` に残し、failed の request/ack と COMMAND\_FAILED の ts は max(発行のときの system 時刻, `finished_ts`) にする。これで ts は必ず expires\_at＋2秒以降になる
-- system 時刻が前へ動いた場合は steady の12秒が後に来るので、早くはならない。後ろへ大きく動いた場合（NTP の一斉補正など）は、その分だけ TIMED\_OUT が遅れる（#64）
+- system 時刻が前へ動いた場合は steady の12秒が後に来るので、早くはならない。後ろへ大きく動いた場合（NTP の一斉補正など）は、その分だけ TIMED\_OUT が遅れる。上限は設けない（#64 の決定：期限はデバイスが自分の時計で判定するので、steady だけで先に failed にすると「failed なのに実行される」が起きうる）
 - request の再送（2秒×3回）・UART の TIMED\_OUT（＋8秒）は steady だけで、変えない
 
 ## 7. プラットフォームの抽象化

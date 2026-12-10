@@ -135,6 +135,16 @@ class CoreRequestTest : public ::testing::Test {
     }
     return result;
   }
+  // エンベロープごと（ts を見る）
+  static std::vector<Json> envelopes(const std::vector<Published>& out, const std::string& suffix) {
+    std::vector<Json> result;
+    for (const auto& p : out) {
+      if (p.topic.ends_with(suffix)) {
+        result.push_back(p.message);
+      }
+    }
+    return result;
+  }
   static std::vector<Json> acks(const std::vector<Published>& out) {
     return of(out, "/request/ack");
   }
@@ -328,6 +338,29 @@ TEST_F(CoreRequestTest, TimeoutIsFailedTargetOfflineWithCommandFailed) {
   EXPECT_EQ(events[0]["detail"]["target"], kCpp);
   EXPECT_EQ(events[0]["detail"]["reason"], "timeout");
   EXPECT_EQ(core.stats().command_failed_events, 1U);
+}
+
+// 結合テスト F2：failed の request/ack と COMMAND_FAILED の ts は、system 時刻が後ろへ動いても
+// 最初の cmd の ts（＝expires_at−10秒）＋12秒より前にならない
+TEST_F(CoreRequestTest, FailedAckTsIsNotBeforeExpiresAtPlusMarginWhenSystemClockMovesBack) {
+  const auto out = request(set(rid(21), kCpp, "fan_main", 500));
+  const auto cmd = envelopes(out, "/cmd");
+  ASSERT_EQ(cmd.size(), 1U);
+  const auto cmd_ts = *gw::core::parse_ts(cmd[0]["ts"].get<std::string>());
+  EXPECT_EQ(cmd[0]["payload"]["expires_at"], gw::core::format_ts(cmd_ts + Millis{10'000}));
+  clock.set_system(clock.system_now() - Millis{5});
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_TRUE(acks(advance(Millis{2000})).empty());  // steady で＋12秒、system で＋11.995秒
+  }
+  EXPECT_TRUE(acks(advance(Millis{4})).empty());
+  const auto last = advance(Millis{1});
+  const auto ack = envelopes(last, "/request/ack");
+  ASSERT_EQ(ack.size(), 1U);
+  EXPECT_EQ(ack[0]["payload"]["status"], "failed");
+  EXPECT_GE(*gw::core::parse_ts(ack[0]["ts"].get<std::string>()), cmd_ts + Millis{12'000});
+  const auto event = envelopes(last, "/event");
+  ASSERT_EQ(event.size(), 1U);
+  EXPECT_GE(*gw::core::parse_ts(event[0]["ts"].get<std::string>()), cmd_ts + Millis{12'000});
 }
 
 TEST_F(CoreRequestTest, DeviceFailedAfterAcceptedPublishesCommandFailed) {

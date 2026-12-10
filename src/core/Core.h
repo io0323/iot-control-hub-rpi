@@ -254,7 +254,7 @@ class Core {
   // gw-01 のプロファイルの unit count のチャネルの周期（無ければ発行しない）
   [[nodiscard]] std::optional<Millis> quality_counts_period() const;
   void publish_gw_event(const std::string& code, const std::string& severity, Json detail,
-                        Outputs& out);
+                        Outputs& out, std::optional<SystemTime> not_before = std::nullopt);
   void publish_uart_offline(Outputs& out);
   std::string queue_get_status(Outputs& out);
   // offline にした UART デバイスから有効なフレームを受けた：GET_STATUS で STATE を求める（v0.2.6 #56）
@@ -266,8 +266,12 @@ class Core {
   std::optional<std::string> apply_owner_change(const command::OwnerChange& change,
                                                 command::CommandOutputs& cmd_out);
   void publish_gw(std::string_view kind, Json payload, const std::string& topic_device,
-                  Outputs& out);
-  [[nodiscard]] Envelope gw_envelope(std::string_view kind, std::uint32_t seq, Json payload);
+                  Outputs& out, std::optional<SystemTime> ts = std::nullopt);
+  // 今の system 時刻と下限の遅いほう（下限が無ければ nullopt：今の時刻を使う）
+  [[nodiscard]] std::optional<SystemTime> ts_not_before(std::optional<SystemTime> not_before) const;
+  // ts を渡せばその時刻、無ければ今の system 時刻（cmd の ts を expires_at と同じ時刻にする。F2）
+  [[nodiscard]] Envelope gw_envelope(std::string_view kind, std::uint32_t seq, Json payload,
+                                     std::optional<SystemTime> ts = std::nullopt);
   [[nodiscard]] Json gw_state_payload(const std::string& status) const;
   [[nodiscard]] std::uint32_t uptime_ms() const;
 

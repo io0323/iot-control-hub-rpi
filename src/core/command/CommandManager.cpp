@@ -186,12 +186,15 @@ bool CommandManager::slot_free(SteadyTime now) const {
 }
 
 void CommandManager::transmit_mqtt(CommandRecord& r, SteadyTime now, CommandOutputs& out) {
+  const auto ts = clock_.system_now();  // この送信の system 時刻は1回だけ読む
   if (r.attempts == 0) {
-    // 期限：最初の送信＋10秒。再送は同じ payload（同じ cmd_id・同じ expires_at）を送る（v0.2.7 #60）
+    // 期限：最初の送信＋10秒。再送は同じ payload（同じ cmd_id・同じ expires_at）を送る（v0.2.7 #60）。
+    // cmd の ts・expires_at・TIMED_OUT の期限は、すべてこの ts から作る（結合テスト F2）
     r.first_sent_at = now;
-    r.payload["expires_at"] = format_ts(clock_.system_now() + kMqttExpiresAfter);
+    r.first_sent_ts = ts;
+    r.payload["expires_at"] = format_ts(ts + kMqttExpiresAfter);
   }
-  out.mqtt.push_back(CommandOutputs::Publish{r.target, r.payload});
+  out.mqtt.push_back(CommandOutputs::Publish{r.target, r.payload, ts});
   ++stats_.mqtt_sent;
   if (r.attempts > 0) {
     ++stats_.mqtt_retries;
@@ -361,7 +364,9 @@ void CommandManager::on_timer(SteadyTime now, CommandOutputs& out) {
     auto& r = active_.at(cmd_id);
     if (r.attempts > constants::kCmdMaxRetries) {
       // 再送を使い切り、expires_at＋余裕も過ぎた：もう実行されない（#60）
-      finish(cmd_id, CmdState::kTimedOut, std::string{kReasonTimeout}, out);
+      if (timed_out_by_system_clock(r, now)) {
+        finish(cmd_id, CmdState::kTimedOut, std::string{kReasonTimeout}, out);
+      }
     } else {
       transmit_mqtt(r, now, out);
     }
@@ -466,9 +471,28 @@ std::optional<SteadyTime> CommandManager::mqtt_deadline(const CommandRecord& r) 
     return std::nullopt;
   }
   if (r.attempts > constants::kCmdMaxRetries) {
-    return *first + kMqttTimedOutAfter;
+    return std::max(*first + kMqttTimedOutAfter, r.timeout_recheck_at.value_or(*first));
   }
   return *sent + kMqttAckTimeout;
+}
+
+bool CommandManager::timed_out_by_system_clock(CommandRecord& r, SteadyTime now) {
+  // steady で12秒たっても、system 時刻（ts の時計）で expires_at＋2秒を過ぎていなければ出さない。
+  // system 時刻が後ろへ動いた分だけ待ち直す（前へ動いた場合は steady の12秒が後に来る）
+  const auto system_now = clock_.system_now();
+  if (!r.first_sent_ts) {
+    r.finished_ts = system_now;  // 最初の送信の前には来ない（送っていなければ待たない）
+    return true;
+  }
+  const auto deadline = *r.first_sent_ts + kMqttTimedOutAfter;
+  if (system_now >= deadline) {
+    r.finished_ts = system_now;
+    r.timeout_recheck_at.reset();
+    return true;
+  }
+  r.timeout_recheck_at =
+      now + std::chrono::duration_cast<SteadyTime::duration>(deadline - system_now);
+  return false;
 }
 
 const CommandRecord* CommandManager::find(const std::string& cmd_id) const {

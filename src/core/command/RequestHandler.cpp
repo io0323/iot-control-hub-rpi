@@ -50,7 +50,7 @@ void RequestHandler::respond(const RequestRecord& r, std::vector<RequestAck>& ac
   }
   const bool has_reason = r.status == "rejected" || r.status == "failed";
   payload["reason"] = has_reason && r.reason ? Json(*r.reason) : Json(nullptr);
-  acks.push_back(RequestAck{r.requester, std::move(payload)});
+  acks.push_back(RequestAck{r.requester, std::move(payload), std::nullopt});
 }
 
 void RequestHandler::reject(RequestRecord& r, std::string reason, std::vector<RequestAck>& acks) {
@@ -237,6 +237,7 @@ void RequestHandler::on_command_finished(const CommandRecord& cmd, SteadyTime no
     }
   }
   respond(r, acks);
+  acks.back().not_before = cmd.finished_ts;
 }
 
 void RequestHandler::purge(SteadyTime now) {

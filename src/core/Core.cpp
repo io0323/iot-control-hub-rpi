@@ -434,14 +434,14 @@ void Core::flush(command::CommandOutputs& cmd_out, std::vector<command::RequestA
                             {"target", cmd.target},
                             {"op", cmd.payload.value("op", "")},
                             {"reason", cmd.reason}},
-                       out);
+                       out, cmd.finished_ts);
     }
   }
   for (auto& cmd : cmd_out.uart) {
     out.uart.push_back(UartTx{std::move(cmd)});
   }
   for (auto& cmd : cmd_out.mqtt) {
-    publish_gw(kKindCmd, std::move(cmd.payload), cmd.target, out);
+    publish_gw(kKindCmd, std::move(cmd.payload), cmd.target, out, cmd.ts);
   }
   record_commands(cmd_out, out);
   for (auto& ack : acks) {
@@ -457,7 +457,8 @@ void Core::flush(command::CommandOutputs& cmd_out, std::vector<command::RequestA
       }
       continue;
     }
-    publish_gw(kKindRequestAck, std::move(ack.payload), ack.requester, out);
+    publish_gw(kKindRequestAck, std::move(ack.payload), ack.requester, out,
+               ts_not_before(ack.not_before));
   }
   cmd_out = {};
   acks.clear();
@@ -559,17 +560,25 @@ void Core::publish(const Envelope& env, Outputs& out) const {
                             info.qos, info.retain, env.device_id, kind});
 }
 
-Envelope Core::gw_envelope(std::string_view kind, std::uint32_t seq, Json payload) {
+Envelope Core::gw_envelope(std::string_view kind, std::uint32_t seq, Json payload,
+                           std::optional<SystemTime> ts) {
   Envelope env;
   env.schema = std::string{require_kind(kind).schema};
   env.msg_id = ids_.next_ulid();
   env.device_id = config_.device_id;
   env.seq = seq;
   env.boot_id = config_.boot_id;
-  env.ts = clock_.system_now();
+  env.ts = ts ? *ts : clock_.system_now();
   env.ts_source = "device";
   env.payload = std::move(payload);
   return env;
+}
+
+std::optional<SystemTime> Core::ts_not_before(std::optional<SystemTime> not_before) const {
+  if (!not_before) {
+    return std::nullopt;
+  }
+  return std::max(clock_.system_now(), *not_before);
 }
 
 Json Core::gw_state_payload(const std::string& status) const {
@@ -597,19 +606,20 @@ void Core::publish_gw_state(const std::string& status, Outputs& out) {
 }
 
 void Core::publish_gw(std::string_view kind, Json payload, const std::string& topic_device,
-                      Outputs& out) {
+                      Outputs& out, std::optional<SystemTime> ts) {
   const std::string k{kind};
-  const auto env = gw_envelope(k, gw_seq_.next(k), std::move(payload));
+  const auto env = gw_envelope(k, gw_seq_.next(k), std::move(payload), ts);
   const auto info = require_kind(k);
   out.mqtt.push_back(MqttTx{topic_for(config_.site, topic_device, k), env.to_json().dump(),
                             info.qos, info.retain, env.device_id, k});
 }
 
 void Core::publish_gw_event(const std::string& code, const std::string& severity, Json detail,
-                            Outputs& out) {
+                            Outputs& out, std::optional<SystemTime> not_before) {
   const std::string kind{kKindEvent};
   Json payload{{"code", code}, {"severity", severity}, {"detail", std::move(detail)}};
-  const auto env = gw_envelope(kind, gw_seq_.next(kind), std::move(payload));
+  const auto env =
+      gw_envelope(kind, gw_seq_.next(kind), std::move(payload), ts_not_before(not_before));
   publish(env, out);
   record_event(env.to_json(), out);  // 発行したイベント
 }

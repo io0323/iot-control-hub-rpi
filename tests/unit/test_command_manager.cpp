@@ -152,6 +152,85 @@ TEST_F(CommandManagerTest, MqttAckBeforeTwelveSecondsIsUsed) {
   EXPECT_EQ(cm.stats().timed_out, 0U);
 }
 
+// 結合テスト F2：cmd の ts・expires_at・TIMED_OUT の期限は、最初の送信で1回読んだ system 時刻から作る
+TEST_F(CommandManagerTest, MqttCmdTsExpiresAtAndTimedOutComeFromOneSystemReading) {
+  c::CommandOutputs out;
+  const auto id = submit(kMqtt, fan(800), out);
+  ASSERT_EQ(out.mqtt.size(), 1U);
+  const auto sent_ts = out.mqtt[0].ts;
+  EXPECT_EQ(out.mqtt[0].payload["expires_at"], gw::core::format_ts(sent_ts + Millis{10'000}));
+  EXPECT_EQ(cm.find(id)->first_sent_ts, sent_ts);
+  // 再送の ts はその時点の時刻（expires_at は変えない）
+  const auto again = tick(Millis{2000});
+  ASSERT_EQ(again.mqtt.size(), 1U);
+  EXPECT_EQ(again.mqtt[0].ts, sent_ts + Millis{2000});
+  // 時計がずれなければ、ちょうど＋12秒で TIMED_OUT。結果の ts の下限も＋12秒
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_TRUE(tick(Millis{2000}).finished.empty());  // ＋10秒まで
+  }
+  EXPECT_TRUE(tick(Millis{1999}).finished.empty());  // ＋11.999秒
+  const auto end = tick(Millis{1});
+  ASSERT_EQ(end.finished.size(), 1U);
+  EXPECT_EQ(end.finished[0].state, c::CmdState::kTimedOut);
+  EXPECT_EQ(end.finished[0].finished_ts, sent_ts + Millis{12'000});
+}
+
+TEST_F(CommandManagerTest, MqttTimedOutWaitsAgainWhenSystemClockMovedBackAfterSending) {
+  c::CommandOutputs out;
+  const auto id = submit(kMqtt, fan(800), out);
+  const auto sent_ts = out.mqtt[0].ts;
+  const auto deadline_ts = sent_ts + Millis{12'000};  // expires_at＋2秒
+  // 送信の直後に system 時刻が 5ms 後ろへ動く（NTP の補正・VM の時計のずれ）
+  clock.set_system(clock.system_now() - Millis{5});
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_TRUE(tick(Millis{2000}).finished.empty());
+  }
+  EXPECT_TRUE(tick(Millis{1999}).finished.empty());
+  // steady では＋12秒だが、system ではまだ＋11.995秒：出さずに残りの 5ms を待ち直す
+  const auto steady_deadline = tick(Millis{1});
+  EXPECT_TRUE(steady_deadline.finished.empty());
+  EXPECT_EQ(cm.find(id)->state, c::CmdState::kSent);
+  EXPECT_EQ(cm.next_deadline(), clock.steady_now() + Millis{5});
+  EXPECT_TRUE(tick(Millis{4}).finished.empty());  // system で期限の 1ms 前
+  EXPECT_EQ(cm.next_deadline(), clock.steady_now() + Millis{1});
+  const auto end = tick(Millis{1});  // system で期限ちょうど
+  ASSERT_EQ(end.finished.size(), 1U);
+  EXPECT_EQ(end.finished[0].state, c::CmdState::kTimedOut);
+  ASSERT_TRUE(end.finished[0].finished_ts.has_value());
+  EXPECT_GE(*end.finished[0].finished_ts, deadline_ts);
+  EXPECT_EQ(cm.next_deadline(), std::nullopt);
+}
+
+TEST_F(CommandManagerTest, MqttTimedOutWhenSystemClockMovedForwardAfterSending) {
+  c::CommandOutputs out;
+  (void)submit(kMqtt, fan(800), out);
+  const auto sent_ts = out.mqtt[0].ts;
+  clock.set_system(clock.system_now() + Millis{5});  // 前へ動く
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_TRUE(tick(Millis{2000}).finished.empty());
+  }
+  // system ではもう＋12.004秒だが、steady の＋12秒より前には出さない（早める方向には動かない）
+  EXPECT_TRUE(tick(Millis{1999}).finished.empty());
+  const auto end = tick(Millis{1});
+  ASSERT_EQ(end.finished.size(), 1U);
+  EXPECT_EQ(end.finished[0].state, c::CmdState::kTimedOut);
+  EXPECT_EQ(end.finished[0].finished_ts, sent_ts + Millis{12'005});
+}
+
+TEST_F(CommandManagerTest, MqttAckWhileWaitingAgainForSystemClockIsUsed) {
+  c::CommandOutputs out;
+  const auto id = submit(kMqtt, fan(800), out);
+  clock.set_system(clock.system_now() - Millis{5});
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_TRUE(tick(Millis{2000}).finished.empty());  // steady で＋12秒、system で＋11.995秒
+  }
+  const auto done = ack(id, "done");  // system でまだ12秒になっていない間に届いた ack
+  ASSERT_EQ(done.finished.size(), 1U);
+  EXPECT_EQ(done.finished[0].state, c::CmdState::kDone);
+  EXPECT_TRUE(tick(Millis{10'000}).finished.empty());
+  EXPECT_EQ(cm.stats().timed_out, 0U);
+}
+
 TEST_F(CommandManagerTest, UartCmdHasNoExpiresAtAndTimesOutAtEightSeconds) {
   c::CommandOutputs out;
   const auto id = submit(kUart, fan(800), out);

@@ -9,7 +9,7 @@ systemd のもとで自分の状態（CPU 温度・使用率、メモリ、デ�
 - **対応する共通仕様：iot-common-spec v0.2.7**（トピックは `iot/v1/...`）。契約テスト `iotspec-contract --role gw-01` の全チェックに合格
 - 設計：[要件定義・基本設計書](docs/design/01-requirements-basic-design.md)、[詳細設計書](docs/design/02-detailed-design.md)、
   [未決事項](docs/open-questions.md)、[テスト仕様（要件とテストの対応）](docs/test-spec.md)
-- 現在のフェーズ：Phase 9（共通仕様 v0.2.7 への追随）まで。次は実機フェーズ
+- 現在のフェーズ：Phase 10（結合テスト F2：cmd の期限と TIMED_OUT の時刻）まで。次は実機フェーズ
 
 ## 構成（スレッドとキュー）
 

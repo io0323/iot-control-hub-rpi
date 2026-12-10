@@ -254,18 +254,26 @@ class IMqttClient {
 
 コールバックでは JSON のパースとスキーマ検証だけを行い、`Inbound::Mqtt{topic, envelope, received_at, retained}` を inbound に入れる。不正なものは理由ごとに数えて捨て、同じ発信元からのログは10秒に1回に抑える。重複・stale・欠番の判定は core（Phase 2）。
 
-### 指令の期限と TIMED\_OUT（v0.2.7 #60・#63、Phase 9）
+### 指令の期限と TIMED\_OUT（v0.2.7 #60・#63、Phase 9・10）
 
 `CommandManager` の再送と失敗の時刻は、経路で分ける（共通仕様 第4章「区間ごとの約束」「指令の期限と、失敗と返したあとの実行」）。
 
 | 経路 | expires\_at | 再送 | TIMED\_OUT（要求元には failed／target\_offline） |
 | --- | --- | --- | --- |
-| MQTT のデバイス（cmd） | 最初の送信のときに system 時刻＋10秒（`kCmdExpiresAfterS`）を payload に入れる。再送は同じ payload を送るので同じ値 | ack まで2秒、同じ cmd\_id で最大3回（0・2・4・6秒） | 最初の送信（steady）＋12秒（`kCmdTimedOutAfterS`＝expires\_at＋余裕2秒）の後。それまでに届いた ack（done・rejected など）を使う |
+| MQTT のデバイス（cmd） | 最初の送信のときに1回だけ読んだ system 時刻（cmd の ts と同じ値）＋10秒（`kCmdExpiresAfterS`）を payload に入れる。再送は同じ payload を送るので同じ値 | ack まで2秒、同じ cmd\_id で最大3回（0・2・4・6秒） | 最初の送信＋12秒（`kCmdTimedOutAfterS`＝expires\_at＋余裕2秒）の後。steady と system の両方で過ぎてから（下の「時刻の作り方」）。それまでに届いた ack（done・rejected など）を使う |
 | UART（CMD フレーム） | 付けない（#63。フレームの形式に期限の欄がなく、作品01 は再送の時間を超えて CMD を残さない） | ACK まで2秒、同じ cmd\_ref で最大3回 | 最初の送信＋8秒（変えない） |
 
 - 最初の送信の前の期限の検査（呼び出し側が expires\_at を渡したときだけ。#40・#43）はそのまま残す。本番の request・ルールは expires\_at を渡さない
 - ルールの hold の送り直し（`keep`）は毎回新しい cmd\_id の cmd なので、それぞれの最初の送信から新しい expires\_at を付ける。request のリースは更新しない（v0.2.7 #59、このリポジトリの #23）
 - 待つ時間：gwctl cmd は最終結果を最大15秒待つ（#46）ので、12秒の TIMED\_OUT はその中に収まる。作品04 の request は受理（accepted）をすぐ返し、最終結果は60秒まで待たれる
+
+時刻の作り方（結合テスト F2、Phase 10。open-questions #64）：v0.9.5 では expires\_at を `system_now()`＋10秒、TIMED\_OUT を steady の送信時刻＋12秒で作り、cmd・failed の ts はそれぞれ発行のときに system 時刻を読んでいた。steady と system の進み方がずれる（Docker の VM で120秒に約12ms）と、ts で比べて11.995秒で failed が出た。そこで次のようにする。
+
+- 最初の送信で system 時刻を1回だけ読み（`CommandRecord::first_sent_ts`）、cmd の ts・expires\_at（＋10秒）・TIMED\_OUT の期限（＋12秒）をすべてこの値から作る。再送の cmd の ts はその送信で読んだ値
+- 待つのは steady（`first_sent_at`＋12秒）。期限が来たら、TIMED\_OUT にする直前に system 時刻でも `first_sent_ts`＋12秒を過ぎたかを確かめ、まだなら残りの時間（`timeout_recheck_at`）を待ち直す。待ち直しの間に届いた ack は使う
+- TIMED\_OUT を確かめた system 時刻を `finished_ts` に残し、failed の request/ack と COMMAND\_FAILED の ts は max(発行のときの system 時刻, `finished_ts`) にする。これで ts は必ず expires\_at＋2秒以降になる
+- system 時刻が前へ動いた場合は steady の12秒が後に来るので、早くはならない。後ろへ大きく動いた場合（NTP の一斉補正など）は、その分だけ TIMED\_OUT が遅れる（#64）
+- request の再送（2秒×3回）・UART の TIMED\_OUT（＋8秒）は steady だけで、変えない
 
 ## 7. プラットフォームの抽象化
 

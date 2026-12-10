@@ -4,6 +4,7 @@ uv は版番号が同じだと前に作ったパッケージを使い回すこ�
 （deploy/Dockerfile.dev）。v0.2.3 #48：SYSTEM_MODE_CHANGED の detail.from・to が必須。
 v0.2.5 #52：BOOT の detail.platform_reason は空でない文字列。
 v0.2.6 #56〜#58：契約テストの gw-01 に startup_heartbeat_get_status・uart_recovery_get_status・boot_after_online。
+v0.2.7 #60・#64：契約テストの gw-01 に cmd_expires_at。
 """
 
 from __future__ import annotations
@@ -48,13 +49,18 @@ def main() -> int:
         if contract
         else ""
     )
-    for name in ("startup_heartbeat_get_status", "uart_recovery_get_status", "boot_after_online"):
+    for name in (
+        "startup_heartbeat_get_status",
+        "uart_recovery_get_status",
+        "boot_after_online",
+        "cmd_expires_at",
+    ):
         if f"{name}:" not in listed:
-            problems.append(f"契約テストの gw-01 に {name} がない（v0.2.6）")
+            problems.append(f"契約テストの gw-01 に {name} がない（v0.2.6・v0.2.7）")
     for p in problems:
         print(f"iotspec の版が古い: {p}", file=sys.stderr)
     if not problems:
-        print("iotspec：#47・#48・#52・#56〜#58 の検査あり")
+        print("iotspec：#47・#48・#52・#56〜#58・#60 の検査あり")
     return 1 if problems else 0
 
 

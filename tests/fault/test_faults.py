@@ -291,7 +291,7 @@ async def test_unresponsive_device_times_out_then_offline_fails_immediately(
             "op": "set_actuator",
             "args": {"id": "fan_main", "level": 500},
         }
-        await _request(broker, first)  # ACK を返さない：2秒×4回で TIMED_OUT
+        await _request(broker, first)  # ACK を返さない：最初の送信＋12秒で TIMED_OUT（v0.2.7 #60）
         assert await _until(lambda: _events(seen, "COMMAND_FAILED"), 15), gateway.log()
         assert _events(seen, "COMMAND_FAILED")[0]["detail"]["reason"] == "timeout"
         # 切断（LWT の代わりに offline の state）→ そのデバイス宛の新規の要求は即座に断る

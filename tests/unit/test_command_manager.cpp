@@ -106,20 +106,29 @@ TEST_F(CommandManagerTest, RejectedAndFailedAcksAreTerminal) {
   EXPECT_EQ(cm.stats().unknown_ack, 1U);
 }
 
-TEST_F(CommandManagerTest, MqttResendsAtTwoSecondBoundaryThreeTimesThenTimesOut) {
+TEST_F(CommandManagerTest, MqttResendsAtTwoSecondBoundaryThreeTimesThenTimesOutAtTwelveSeconds) {
   c::CommandOutputs out;
+  const auto sent_at = clock.system_now();
   const auto id = submit(kMqtt, fan(800), out);
   ASSERT_EQ(out.mqtt.size(), 1U);
+  // expires_at＝最初の送信＋10秒（v0.2.7 #60）
+  const auto expires = out.mqtt[0].payload["expires_at"].get<std::string>();
+  EXPECT_EQ(expires, gw::core::format_ts(sent_at + Millis{10'000}));
   int sends = 1;
   for (int retry = 0; retry < 3; ++retry) {
     EXPECT_TRUE(tick(Millis{1999}).mqtt.empty()) << "2秒より前に再送した";
     const auto again = tick(Millis{1});
     ASSERT_EQ(again.mqtt.size(), 1U);
-    EXPECT_EQ(again.mqtt[0].payload["cmd_id"], id);  // 同じ cmd_id
+    EXPECT_EQ(again.mqtt[0].payload["cmd_id"], id);           // 同じ cmd_id
+    EXPECT_EQ(again.mqtt[0].payload["expires_at"], expires);  // 再送も同じ expires_at
     ++sends;
   }
-  EXPECT_TRUE(tick(Millis{1999}).finished.empty());
-  const auto end = tick(Millis{1});
+  // 再送を使い切っても、TIMED_OUT は最初の送信＋12秒（expires_at＋2秒）より前には出さない
+  EXPECT_EQ(cm.next_deadline(), clock.steady_now() + Millis{6000});
+  const auto before = tick(Millis{5999});  // 最初の送信＋11.999秒
+  EXPECT_TRUE(before.finished.empty());
+  EXPECT_TRUE(before.mqtt.empty());  // 4回目のあとは送らない
+  const auto end = tick(Millis{1});  // ＋12秒
   ASSERT_EQ(end.finished.size(), 1U);
   EXPECT_EQ(end.finished[0].state, c::CmdState::kTimedOut);
   EXPECT_EQ(end.finished[0].reason, c::kReasonTimeout);
@@ -127,6 +136,34 @@ TEST_F(CommandManagerTest, MqttResendsAtTwoSecondBoundaryThreeTimesThenTimesOut)
   EXPECT_EQ(sends, 4);
   EXPECT_EQ(cm.stats().mqtt_retries, 3U);
   EXPECT_EQ(cm.next_deadline(), std::nullopt);
+}
+
+TEST_F(CommandManagerTest, MqttAckBeforeTwelveSecondsIsUsed) {
+  c::CommandOutputs out;
+  const auto id = submit(kMqtt, fan(800), out);
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_TRUE(tick(Millis{2000}).finished.empty());  // ＋10秒まで：再送3回、TIMED_OUT なし
+  }
+  EXPECT_TRUE(tick(Millis{1999}).finished.empty());  // ＋11.999秒
+  const auto done = ack(id, "done");  // expires_at と TIMED_OUT の間に届いた ack
+  ASSERT_EQ(done.finished.size(), 1U);
+  EXPECT_EQ(done.finished[0].state, c::CmdState::kDone);
+  EXPECT_TRUE(tick(Millis{10'000}).finished.empty());
+  EXPECT_EQ(cm.stats().timed_out, 0U);
+}
+
+TEST_F(CommandManagerTest, UartCmdHasNoExpiresAtAndTimesOutAtEightSeconds) {
+  c::CommandOutputs out;
+  const auto id = submit(kUart, fan(800), out);
+  ASSERT_EQ(out.uart.size(), 1U);
+  EXPECT_FALSE(cm.find(id)->payload.contains("expires_at"));  // UART には付けない（#63）
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(tick(Millis{2000}).uart.size(), 1U);
+  }
+  const auto end = tick(Millis{2000});  // 最初の送信＋8秒（変えない）
+  ASSERT_EQ(end.finished.size(), 1U);
+  EXPECT_EQ(end.finished[0].state, c::CmdState::kTimedOut);
+  EXPECT_FALSE(end.finished[0].payload.contains("expires_at"));
 }
 
 TEST_F(CommandManagerTest, OfflineTargetFailsImmediatelyWithoutSending) {
@@ -330,6 +367,10 @@ TEST_F(CommandManagerTest, KeepRenewsEveryThirdOfLeaseWithNewCmdId) {
   ASSERT_EQ(r1.mqtt.size(), 1U);  // 30秒の3分の1 = 10秒
   const auto id1 = r1.mqtt[0].payload["cmd_id"].get<std::string>();
   EXPECT_NE(id1, first);
+  // 送り直しは新しい cmd なので、新しい expires_at（その送信＋10秒、v0.2.7 #60）
+  EXPECT_EQ(r1.mqtt[0].payload["expires_at"],
+            gw::core::format_ts(clock.system_now() + Millis{10'000}));
+  EXPECT_NE(r1.mqtt[0].payload["expires_at"], out.mqtt[0].payload["expires_at"]);
   EXPECT_EQ(r1.mqtt[0].payload["lease_s"], 30);
   (void)ack(id1, "done");
   const auto r2 = tick(Millis{10'000});

@@ -3,6 +3,28 @@
 作品03（iot-control-hub-rpi、gw-01）の変更の記録。版は CMake の `VERSION` とタグ `vX.Y.Z` で、マージ後に io が付ける。
 v0.9.2 までの変更は各 PR（#1〜#10）を参照。
 
+## v0.9.5（Phase 9：共通仕様 v0.2.7 への追随）
+
+共通仕様 v0.2.7（CR-1〜3、open-questions #59〜#64）に合わせる。作品03 で直したのは CR-2（#60）。
+
+### 変更
+
+- 共通仕様とキットを v0.2.7 にした（IOTSPEC_REF。開発用コンテナのキットに cmd_expires_at があることを scripts/check-iotspec.py で確かめる）
+- **CR-2（#60〜#63）**：MQTT のデバイスへの cmd に `expires_at`＝最初の送信＋10秒を付け、再送も同じ値にする。
+  再送は今までどおり2秒ごとに3回で、TIMED_OUT（要求元には failed／`target_offline`）は最初の送信＋12秒（expires_at＋2秒）の後。
+  それまでに届いた ack を使う。ルールの hold の送り直しはそれぞれ新しい expires_at。UART の CMD には付けず、UART の TIMED_OUT（＋8秒）も変えない。
+  対応は詳細設計 第6章「指令の期限と TIMED_OUT」
+- 定数 `CMD_EXPIRY_MARGIN_S`・`CMD_EXPIRES_AFTER_S`・`CMD_TIMED_OUT_AFTER_S` を Constants.h に足し、gw-dump-tables で iotspec と照合する
+
+### 確かめたこと（変更なし）
+
+- CR-1（#59）：request から作ったリースは更新しない（このリポジトリの #23 を「決定：v0.2.7 #59」にした）。送り直すのはルールの hold だけ
+- 12秒にしても、gwctl cmd の待ち（15秒）と作品04 の待ち（accepted はすぐ、最終結果は60秒）に収まる
+
+### テスト
+
+- 単体：CommandManagerTest 3件追加・1件を12秒に直す、CoreRequestTest（failed は12秒の後）。結合：test_command_request の expires_at の確認。契約テスト v0.2.7 の gw-01 全11件
+
 ## v0.9.4（Phase 8：共通仕様 v0.2.6 への追随）
 
 共通仕様 v0.2.6（CR-1〜5、open-questions #54〜#58）に合わせる。作品03 で直したのは CR-3（#56）。

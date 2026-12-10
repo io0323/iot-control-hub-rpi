@@ -28,6 +28,11 @@ inline constexpr int kBootIdBits = 32;
 inline constexpr int kRequestDedupTtlS = 3600;
 inline constexpr int kCmdAckTimeoutS = 2;
 inline constexpr int kCmdMaxRetries = 3;
+// cmd の期限（v0.2.7 #60）：MQTT のデバイスへの cmd に expires_at＝最初の送信＋10秒（再送の最大時間8秒＋余裕2秒）。
+// TIMED_OUT は expires_at＋余裕＝最初の送信＋12秒の後。UART の CMD には当てない（#63）
+inline constexpr int kCmdExpiryMarginS = 2;
+inline constexpr int kCmdExpiresAfterS = kCmdAckTimeoutS * (1 + kCmdMaxRetries) + kCmdExpiryMarginS;
+inline constexpr int kCmdTimedOutAfterS = kCmdExpiresAfterS + kCmdExpiryMarginS;
 inline constexpr int kUartAckTimeoutS = 2;
 inline constexpr int kUartCmdMaxRetries = 3;
 inline constexpr int kUartCmdRefDedupCapacity = 16;

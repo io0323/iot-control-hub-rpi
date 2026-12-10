@@ -3,6 +3,29 @@
 作品03（iot-control-hub-rpi、gw-01）の変更の記録。版は CMake の `VERSION` とタグ `vX.Y.Z` で、マージ後に io が付ける。
 v0.9.2 までの変更は各 PR（#1〜#10）を参照。
 
+## v0.9.6（Phase 10：cmd の期限と TIMED_OUT を同じ時刻から作る）
+
+結合テスト（iot-system-integration）の findings F2：v0.9.5 で、failed の request/ack が最初の cmd の送信から
+11.995秒（エンベロープの ts で比べて）で出た。共通仕様 第4章（v0.2.7 #60）は expires_at＋2秒（最初の送信＋12秒）を過ぎてから。
+
+### 原因
+
+- expires_at は送信のときの system 時刻＋10秒、TIMED_OUT は steady の送信時刻＋12秒で、別の時計・別の時点から作っていた。
+  cmd・failed の ts もそれぞれ発行のときに system 時刻を読む。Docker の VM では system が steady より120秒で約12ms ずれ、
+  その分だけ ts で12秒を割った（expires_at と cmd の ts を別に読むことによる ms の差も最大1ms）
+
+### 変更
+
+- 最初の送信で system 時刻を1回だけ読み、cmd の ts・expires_at（＋10秒）・TIMED_OUT の期限（＋12秒）をその値から作る
+- 待つのは steady のまま。TIMED_OUT にする直前に system 時刻でも expires_at＋2秒を過ぎたかを確かめ、まだなら残りを待ち直す（その間の ack は使う）
+- failed の request/ack と COMMAND_FAILED の ts は、TIMED_OUT を確かめた system 時刻より前にしない
+- request の再送（2秒×3回）・UART の TIMED_OUT（＋8秒）は変えない。詳細設計 第6章「指令の期限と TIMED_OUT」、open-questions #64
+
+### テスト
+
+- 単体：CommandManagerTest 4件（期限ちょうど・1ms 前、system が後ろ・前へ動いた場合、待ち直しの間の ack）、CoreRequestTest 1件（failed の ts）
+- 結合：test_cmd_timeout_ts（再送を使い切る流れを50回、全部の回で failed の ts − 最初の cmd の ts ≥ 12.000秒）
+
 ## v0.9.5（Phase 9：共通仕様 v0.2.7 への追随）
 
 共通仕様 v0.2.7（CR-1〜3、open-questions #59〜#64）に合わせる。作品03 で直したのは CR-2（#60）。

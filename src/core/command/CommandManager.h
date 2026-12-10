@@ -4,7 +4,10 @@
 // - 状態：ISSUED → SENT → ACCEPTED → DONE。ほかに REJECTED・FAILED・TIMED_OUT（終端）
 // - ACK を2秒待ち、同じ cmd_id（UART は同じ cmd_ref）で最大3回再送する。UART は上限で TIMED_OUT
 // - MQTT の cmd には最初の送信で expires_at＝最初の送信＋10秒を付け、再送も同じ値。TIMED_OUT は
-//   最初の送信＋12秒（expires_at＋余裕2秒）の後で、それまでに届いた ack は使う（v0.2.7 #60）
+//   最初の送信＋12秒（expires_at＋余裕2秒）の後で、それまでに届いた ack は使う（v0.2.7 #60）。
+//   最初の送信で system 時刻を1回だけ読み、cmd の ts・expires_at・TIMED_OUT の期限をその値から作る。
+//   待つのは steady 時刻で、TIMED_OUT の直前に system 時刻でも期限を過ぎたことを確かめ、
+//   まだなら残りを待ち直す（NTP などで system 時刻が動いても ts で見て仕様を守る。結合テスト F2）
 // - UART（作品01）は毎秒1件（再送を含み、再送を優先）・未完了4件まで。超えた分は送信待ち
 // - 送信待ちの置き換えは、同じ所有者（owner）・同じ対象どうしだけ（open-questions #21）
 // - expires_at は最初の送信の前だけ検査する（#43）。過ぎていたら送らず REJECTED（expired）。
@@ -58,6 +61,10 @@ struct CommandRecord {  // NOLINT(bugprone-exception-escape)：JSON の既定値
   int attempts = 0;  // 送信回数（初回を含む）
   std::optional<SteadyTime> sent_at;
   std::optional<SteadyTime> first_sent_at;  // MQTT：TIMED_OUT は最初の送信＋12秒（#60）
+  std::optional<SystemTime>
+      first_sent_ts;  // MQTT：最初の送信の system 時刻（cmd の ts・expires_at）
+  std::optional<SteadyTime> timeout_recheck_at;  // system 時刻がまだ期限前だったときの待ち直し
+  std::optional<SystemTime> finished_ts;  // TIMED_OUT を確かめた system 時刻（結果の ts の下限）
   std::optional<std::uint16_t> cmd_ref;
   std::string owner;   // 置き換えの単位（空なら置き換えない）
   std::string reason;  // REJECTED・FAILED・TIMED_OUT の理由
@@ -81,6 +88,7 @@ struct CommandOutputs {
   struct Publish {
     std::string target;
     Json payload;
+    SystemTime ts;  // エンベロープの ts（最初の送信は expires_at と同じ時刻から作る）
   };
   std::vector<uart::Cmd> uart;
   std::vector<Publish> mqtt;            // 発行する cmd（宛先と payload）
@@ -171,6 +179,8 @@ class CommandManager {
   [[nodiscard]] bool expired(const CommandRecord& r) const;
   [[nodiscard]] bool slot_free(SteadyTime now) const;
   [[nodiscard]] static std::optional<SteadyTime> mqtt_deadline(const CommandRecord& r);
+  // TIMED_OUT の期限を system 時刻でも過ぎたか。過ぎていなければ待ち直しの時刻を入れて false
+  bool timed_out_by_system_clock(CommandRecord& r, SteadyTime now);
   void pump_uart(SteadyTime now, CommandOutputs& out);
   bool transmit_uart(CommandRecord& r, SteadyTime now, CommandOutputs& out);
   void transmit_mqtt(CommandRecord& r, SteadyTime now, CommandOutputs& out);

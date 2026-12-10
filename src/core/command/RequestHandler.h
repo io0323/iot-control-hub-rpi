@@ -77,6 +77,8 @@ struct RestoredRequest {
 struct RequestAck {
   std::string requester;
   Json payload;
+  // エンベロープの ts の下限：TIMED_OUT を確かめた system 時刻（結果を期限より前の ts で出さない。F2）
+  std::optional<SystemTime> not_before;
 };
 
 class RequestHandler {

@@ -11,6 +11,7 @@
 #include <functional>
 #include <mutex>
 
+#include "app/MqttTxWorker.h"
 #include "core/Core.h"
 #include "core/common/BoundedQueue.h"
 #include "core/common/Clock.h"
@@ -21,9 +22,18 @@ struct CoreRunnerStats {
   std::uint64_t heartbeat_skipped = 0;  // uart-out が満杯で飛ばした HEARTBEAT
   std::uint64_t cmd_requeued = 0;       // uart-out が満杯で送信待ちに戻した CMD
   std::uint64_t mqtt_evicted = 0;       // mqtt-out から追い出した telemetry
-  std::uint64_t mqtt_dropped = 0;  // mqtt-out に入らなかった電文（DATA_DROPPED の対象）
+  std::uint64_t mqtt_rejected = 0;      // 満杯の mqtt-out に入らなかった新しい電文
   std::uint64_t history_dropped = 0;  // history キューがあふれて捨てた行（#41 の順）
+
+  // mqtt-out で捨てた電文：追い出しと入らなかった分を同じに数える（v0.2.9 #69、open-questions #65）。
+  // DATA_DROPPED（source=mqtt_out）の count の合計と、品質の件数 queue_dropped に入る
+  [[nodiscard]] std::uint64_t mqtt_dropped() const { return mqtt_evicted + mqtt_rejected; }
 };
+
+// 品質の件数 queue_dropped（v0.2.3 #45）：キュー（inbound・mqtt-out）と切断中の保持で捨てた電文。
+// 送信制限（レート）で捨てたものは含めない
+[[nodiscard]] std::uint64_t queue_dropped(std::uint64_t inbound_dropped,
+                                          const CoreRunnerStats& runner, const MqttTxStats& tx);
 
 class CoreRunner {
  public:
@@ -57,6 +67,9 @@ class CoreRunner {
 
  private:
   void dispatch(core::Outputs out);
+  // mqtt-out で捨てた件数を知らせる。満杯の間は待ち、空きができてから1件にまとめる
+  // （知らせの event がまた telemetry を追い出し、知らせが知らせを生むのを防ぐ）
+  void report_mqtt_dropped();
 
   core::Core& core_;
   const core::IClock& clock_;
@@ -68,6 +81,7 @@ class CoreRunner {
   std::function<void(bool, bool)> reconnect_handler_;
   std::function<void(const core::AdminReply&)> admin_handler_;
   core::BoundedQueue<core::history::HistoryRecord>* history_ = nullptr;
+  std::uint64_t mqtt_dropped_unreported_ = 0;  // 前回知らせてから mqtt-out で捨てた件数
   std::atomic<std::chrono::steady_clock::rep> last_loop_{
       std::chrono::steady_clock::now().time_since_epoch().count()};
   mutable std::mutex stats_mutex_;

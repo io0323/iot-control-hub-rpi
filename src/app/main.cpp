@@ -151,7 +151,7 @@ void log_stats(const gw::core::Core& core, const gw::adapters::IngestStats& in,
       avg_us, c.mqtt_duplicates, c.mqtt_gaps, c.mqtt_clock_skew, c.mqtt_late, c.mqtt_unregistered,
       c.stale_transitions, c.devices_registered, c.device_events, c.uart_frames, discards,
       tx.published, tx.dropped_telemetry_rate, tx.dropped_telemetry_disconnected,
-      tx.dropped_telemetry_before_connect, tx.dropped_held, uart.disconnects, runner.mqtt_dropped,
+      tx.dropped_telemetry_before_connect, tx.dropped_held, uart.disconnects, runner.mqtt_dropped(),
       cmd.submitted, cmd.done, cmd.rejected, cmd.failed, cmd.timed_out, cmd.expired, cmd.uart_sent,
       cmd.uart_retries, cmd.mqtt_sent, cmd.mqtt_retries, core.requests().stats().duplicates,
       c.command_failed_events, core.rules().rules().size(), c.rules_fired, c.rules_cleared,
@@ -305,7 +305,7 @@ gw::adapters::AdminServer::Hooks admin_hooks(BoundedQueue<gw::core::Inbound>& in
                                        {"purged", h.purged},
                                        {"gaps", h.gaps}}},
             {"queues", gw::core::Json{{"inbound_dropped", in.inbound_dropped},
-                                      {"mqtt_out_dropped", r.mqtt_dropped},
+                                      {"mqtt_out_dropped", r.mqtt_dropped()},
                                       {"history_dropped", r.history_dropped},
                                       {"heartbeat_skipped", r.heartbeat_skipped}}}};
       }};
@@ -478,11 +478,8 @@ int run(int argc, char** argv) {
     for (const auto& [reason, count] : in.rejected) {
       rejected += count;
     }
-    // キュー（inbound・mqtt-out）と切断中の保持で捨てた電文。送信制限（レート）で捨てたものは含めない
-    return gw::core::ExternalCounts{rejected, in.inbound_dropped + runner.stats().mqtt_dropped +
-                                                  tx.dropped_telemetry_disconnected +
-                                                  tx.dropped_telemetry_before_connect +
-                                                  tx.dropped_held};
+    return gw::core::ExternalCounts{rejected,
+                                    gw::app::queue_dropped(in.inbound_dropped, runner.stats(), tx)};
   });
   runner.on_reconnect([&](bool uart, bool mqtt) {
     if (uart) {

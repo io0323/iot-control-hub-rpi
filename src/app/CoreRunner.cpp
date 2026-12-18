@@ -15,6 +15,12 @@ namespace {
 constexpr std::chrono::seconds kMaxWait{1};
 }  // namespace
 
+std::uint64_t queue_dropped(std::uint64_t inbound_dropped, const CoreRunnerStats& runner,
+                            const MqttTxStats& tx) {
+  return inbound_dropped + runner.mqtt_dropped() + tx.dropped_telemetry_disconnected +
+         tx.dropped_telemetry_before_connect + tx.dropped_held;
+}
+
 CoreRunner::CoreRunner(core::Core& core, const core::IClock& clock,
                        core::BoundedQueue<core::Inbound>& inbound,
                        core::BoundedQueue<core::UartTx>& uart_out,
@@ -123,7 +129,6 @@ void CoreRunner::dispatch(core::Outputs out) {
   if (uart_pushed && uart_notify_) {
     uart_notify_();
   }
-  std::uint64_t mqtt_dropped = 0;
   for (auto& tx : out.mqtt) {
     // 満杯なら古い telemetry を追い出す。telemetry が無いときは新しい方を捨てる（第3章）
     const auto result = mqtt_out_.try_push_evicting(
@@ -131,15 +136,25 @@ void CoreRunner::dispatch(core::Outputs out) {
     const std::lock_guard lock(stats_mutex_);
     if (result == core::PushResult::kEvicted) {
       ++stats_.mqtt_evicted;
+      ++mqtt_dropped_unreported_;
     } else if (result == core::PushResult::kRejected) {
-      ++stats_.mqtt_dropped;
-      ++mqtt_dropped;
+      ++stats_.mqtt_rejected;
+      ++mqtt_dropped_unreported_;
     }
   }
-  if (mqtt_dropped > 0) {
-    // 破棄数を公開する（基本設計 第8章「キュー満杯」、open-questions #54）
-    (void)inbound_.try_push(core::Inbound{core::HistoryDropped{mqtt_dropped, "mqtt_out"}});
+  report_mqtt_dropped();
+}
+
+void CoreRunner::report_mqtt_dropped() {
+  // mqtt-out に入れるのは core だけなので、ここで空きがあれば知らせは追い出さずに入る
+  if (mqtt_dropped_unreported_ == 0 || mqtt_out_.size() >= mqtt_out_.capacity()) {
+    return;
   }
+  // 破棄数を公開する（基本設計 第8章「キュー満杯」、open-questions #54・#65）。
+  // inbound が満杯で失われた分は繰り越さない（共通仕様 第6章、v0.2.9 #69）
+  (void)inbound_.try_push(
+      core::Inbound{core::HistoryDropped{mqtt_dropped_unreported_, "mqtt_out"}});
+  mqtt_dropped_unreported_ = 0;
 }
 
 }  // namespace gw::app

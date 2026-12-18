@@ -405,6 +405,14 @@ async def test_queue_full_drops_and_reports_and_keeps_running(
             "history",
             "history_queue",
         }
+        # mqtt_out の count は増分で、足しても捨てた件数（追い出しを含む）を超えない（v0.2.9 #69）
+        counts = [
+            e["detail"]["count"]
+            for e in _events(seen, "DATA_DROPPED")
+            if e["detail"]["source"] == "mqtt_out"
+        ]
+        stats = await asyncio.to_thread(gateway.gwctl, "stats")
+        assert sum(counts) <= stats["result"]["process"]["queues"]["mqtt_out_dropped"], counts
         # 制御は止まらない
         rules = await asyncio.to_thread(gateway.gwctl, "rules")
         assert rules["ok"]

@@ -5,6 +5,7 @@ uv は版番号が同じだと前に作ったパッケージを使い回すこ�
 v0.2.5 #52：BOOT の detail.platform_reason は空でない文字列。
 v0.2.6 #56〜#58：契約テストの gw-01 に startup_heartbeat_get_status・uart_recovery_get_status・boot_after_online。
 v0.2.7 #60・#64：契約テストの gw-01 に cmd_expires_at。
+v0.2.9 #66・#67：CLOCK_SKEW などの detail が必須、契約テストの gw-01 に request_ack_limited。
 """
 
 from __future__ import annotations
@@ -41,6 +42,8 @@ def main() -> int:
         problems.append("platform_reason 付きの BOOT を拒否する（#52）")
     if not validate(event("BOOT", {"reset_reason": "power_on", "platform_reason": ""})):
         problems.append("BOOT の platform_reason を検査しない（#52）")
+    if not validate(event("DATA_DROPPED", {"source": "mqtt_out"})):
+        problems.append("DATA_DROPPED の detail.count を検査しない（#66）")
     contract = shutil.which("iotspec-contract")
     listed = (
         subprocess.run(
@@ -54,13 +57,14 @@ def main() -> int:
         "uart_recovery_get_status",
         "boot_after_online",
         "cmd_expires_at",
+        "request_ack_limited",
     ):
         if f"{name}:" not in listed:
-            problems.append(f"契約テストの gw-01 に {name} がない（v0.2.6・v0.2.7）")
+            problems.append(f"契約テストの gw-01 に {name} がない（v0.2.6・v0.2.7・v0.2.9）")
     for p in problems:
         print(f"iotspec の版が古い: {p}", file=sys.stderr)
     if not problems:
-        print("iotspec：#47・#48・#52・#56〜#58・#60 の検査あり")
+        print("iotspec：#47・#48・#52・#56〜#58・#60・#66・#67 の検査あり")
     return 1 if problems else 0
 
 

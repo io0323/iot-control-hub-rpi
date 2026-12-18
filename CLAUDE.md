@@ -1,11 +1,11 @@
 # iot-control-hub-rpi（作品03：gw-01）
 
 IoT ポートフォリオの作品03（C++ × Raspberry Pi、ゲートウェイ）。作品01（UART）・作品02（MQTT）のデータを集め、
-ルールで判断して指令を出し、作品04の要求を調停する。共通仕様は iot-common-spec（タグ v0.2.7）。
-Phase 10（cmd の期限と TIMED_OUT を同じ時刻から作る、結合テスト F2）まで済み。次は実機フェーズ（README「実機フェーズで残っていること」）。
+ルールで判断して指令を出し、作品04の要求を調停する。共通仕様は iot-common-spec（タグ v0.2.9）。
+Phase 11（共通仕様 v0.2.9：request/ack の limited・applied、追い出しの数え漏れ）まで済み。次は実機フェーズ（README「実機フェーズで残っていること」）。
 
 ## 正とするもの（食い違ったら上を優先する）
-1. iot-common-spec v0.2.7 の `docs/spec.md`・`schemas/`・`profiles/`・`uart/golden/` と、参照実装
+1. iot-common-spec v0.2.9 の `docs/spec.md`・`schemas/`・`profiles/`・`uart/golden/` と、参照実装
    `iotspec.uart.bridge`。合否は契約テスト `iotspec-contract --role gw-01` で決まる
 2. `docs/design/02-detailed-design.md`（詳細設計書）
 3. `docs/design/01-requirements-basic-design.md` の第0章

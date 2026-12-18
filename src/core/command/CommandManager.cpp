@@ -297,7 +297,12 @@ void CommandManager::on_ack(const Json& ack, CommandOutputs& out) {
       uart_in_flight_.erase(in_flight);
     }
   }
-  r.limited = ack.value("limited", false);
+  r.limits = Json::object();
+  for (const auto* key : {"limited", "applied"}) {
+    if (ack.contains(key)) {
+      r.limits[key] = ack[key];
+    }
+  }
   const auto status = ack.value("status", "");
   const auto reason = ack.contains("reason") && ack["reason"].is_string()
                           ? ack["reason"].get<std::string>()

@@ -48,6 +48,9 @@ void RequestHandler::respond(const RequestRecord& r, std::vector<RequestAck>& ac
   if (r.cmd_id) {
     payload["cmd_id"] = *r.cmd_id;
   }
+  if (r.status == "done") {
+    payload.update(r.limits);
+  }
   const bool has_reason = r.status == "rejected" || r.status == "failed";
   payload["reason"] = has_reason && r.reason ? Json(*r.reason) : Json(nullptr);
   acks.push_back(RequestAck{r.requester, std::move(payload), std::nullopt});
@@ -221,6 +224,7 @@ void RequestHandler::on_command_finished(const CommandRecord& cmd, SteadyTime no
     ++stats_.done;
     r.status = "done";
     r.reason.reset();
+    r.limits = cmd.limits;
   } else if (cmd.state == CmdState::kRejected && cmd.reason == kReasonExpired) {
     ++stats_.rejected;
     r.status = "rejected";  // expires_at を過ぎて送らなかった（#40）

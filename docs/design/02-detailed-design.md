@@ -69,15 +69,14 @@ UART の送受信は1本の uart-io スレッドが担う（fd と uart-out の�
 
 | キュー | 向き | 容量 | 満杯のとき |
 | --- | --- | --- | --- |
-| inbound | 受信各スレッド → core | 4096 | telemetry は古い telemetry を追い出す（数える。下の「inbound から追い出した telemetry の数え方」）。それ以外は送り手が待つ。mqtt-loop だけは待つのを最大200msとし、超えたら破棄して数える（keepalive を止めないため） |
+| inbound | 受信各スレッド → core | 4096 | telemetry は古い telemetry を追い出す（数える。下の「inbound で捨てた電文の数え方」）。それ以外は送り手が待つ。mqtt-loop だけは待つのを最大200msとし、超えたら破棄して同じに数える（keepalive を止めないため） |
 | uart-out | core → uart-io | 64 | 入らない CMD は CommandManager の送信待ちに残す。HEARTBEAT はその回を飛ばす |
 | mqtt-out | core → mqtt-tx | 4096 | 古い telemetry を追い出す。telemetry が無いときは新しい方を捨てる。どちらも同じに数える（下の「mqtt-out で捨てた電文の数え方」） |
 | history | core → history | 8192 | 破棄の順は info イベント → ルール発火 → 指令の途中の遷移。指令と要求の最終状態は最後まで残す |
 
 - 容量は gateway.yaml で変えられる。破棄数はキューごと・種別ごとに数え、gw-01 の telemetry と gwctl で公開する
 - mqtt-out で捨てた電文の数え方（v0.2.9 #69、Phase 11。open-questions #65）：追い出した telemetry と、入らなかった新しい電文を足したものを、DATA\_DROPPED（source `mqtt_out`）の count、品質の件数 `queue_dropped`、gwctl の `mqtt_out_dropped` に入れる。count は前回知らせてからの増分で、mqtt-out に空きができてから1件にまとめて知らせる（満杯のまま知らせると、知らせの event がまた telemetry を追い出し、知らせが知らせを生む）
-- inbound から追い出した telemetry の数え方（Phase 12。open-questions #65 の決定）：uart-io が追い出した UART の telemetry を、DATA\_DROPPED（source `inbound`）の count、`queue_dropped`、gwctl の `inbound_evicted` に入れる。mqtt-out と同じく、inbound に空きができてから、前回知らせてからの増分を1件にまとめて知らせる。空きは core が次を取り出す前に見る（取り出した直後は満杯が続いていても1件空くため）。知らせは inbound を通さず core に直接渡すので、満杯に戻っても失われない
-- mqtt-loop が200ms 待っても inbound に入らず捨てた電文は、今までどおり `queue_dropped` と gwctl の `inbound_dropped` だけで公開する（DATA\_DROPPED に入れるかは open-questions #66）
+- inbound で捨てた電文の数え方（Phase 12・13。open-questions #65・#66 の決定）：uart-io が追い出した UART の telemetry と、mqtt-loop が200ms 待っても入れられず捨てた電文を足したものを、DATA\_DROPPED（source `inbound`）の count と `queue_dropped` に入れる。gwctl では内訳を `inbound_evicted`（追い出し）と `inbound_dropped`（入れられなかった電文）に分けて出す。mqtt-out と同じく、inbound に空きができてから、前回知らせてからの増分を1件にまとめて知らせる。空きは core が次を取り出す前に見る（取り出した直後は満杯が続いていても1件空くため）。知らせは inbound を通さず core に直接渡すので、満杯に戻っても失われない
 - mqtt-tx は切断中、state をトピックごとの最新の1件だけ保持し、復帰時に再公開する。event・cmd・ack は最大2000件保持し、telemetry は捨てる（数える）
 - 終了（SIGTERM）：受信停止 → core が inbound を空にする → history を書き切る → mqtt-tx が gw-01 の offline の state を送り切る → 切断
 

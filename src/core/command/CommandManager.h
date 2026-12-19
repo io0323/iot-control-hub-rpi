@@ -68,7 +68,8 @@ struct CommandRecord {  // NOLINT(bugprone-exception-escape)：JSON の既定値
   std::optional<std::uint16_t> cmd_ref;
   std::string owner;   // 置き換えの単位（空なら置き換えない）
   std::string reason;  // REJECTED・FAILED・TIMED_OUT の理由
-  bool limited = false;
+  // 最後の cmd/ack にあった limited・applied だけを持つ object（request/ack の done に写す。v0.2.9 #67）
+  Json limits = Json::object();
   std::optional<std::uint8_t>
       internal_op;  // GET_DIAG など作品03 の内部の操作（ACK は cmd/ack にしない）
 };

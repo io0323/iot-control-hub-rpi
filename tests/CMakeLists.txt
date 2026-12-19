@@ -22,6 +22,7 @@ add_executable(gw_unit_tests
   unit/test_core_mqtt.cpp
   unit/test_core_requests.cpp
   unit/test_core_rules.cpp
+  unit/test_core_runner.cpp
   unit/test_device.cpp
   unit/test_frames.cpp
   unit/test_history.cpp

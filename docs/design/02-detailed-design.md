@@ -71,10 +71,11 @@ UART の送受信は1本の uart-io スレッドが担う（fd と uart-out の�
 | --- | --- | --- | --- |
 | inbound | 受信各スレッド → core | 4096 | telemetry は古い telemetry を追い出す。それ以外は送り手が待つ。mqtt-loop だけは待つのを最大200msとし、超えたら破棄して数える（keepalive を止めないため） |
 | uart-out | core → uart-io | 64 | 入らない CMD は CommandManager の送信待ちに残す。HEARTBEAT はその回を飛ばす |
-| mqtt-out | core → mqtt-tx | 4096 | 古い telemetry を追い出す。telemetry が無いときは新しい方を捨て、DATA\_DROPPED の対象にする |
+| mqtt-out | core → mqtt-tx | 4096 | 古い telemetry を追い出す。telemetry が無いときは新しい方を捨てる。どちらも同じに数える（下の「mqtt-out で捨てた電文の数え方」） |
 | history | core → history | 8192 | 破棄の順は info イベント → ルール発火 → 指令の途中の遷移。指令と要求の最終状態は最後まで残す |
 
 - 容量は gateway.yaml で変えられる。破棄数はキューごと・種別ごとに数え、gw-01 の telemetry と gwctl で公開する
+- mqtt-out で捨てた電文の数え方（v0.2.9 #69、Phase 11。open-questions #65）：追い出した telemetry と、入らなかった新しい電文を足したものを、DATA\_DROPPED（source `mqtt_out`）の count、品質の件数 `queue_dropped`、gwctl の `mqtt_out_dropped` に入れる。count は前回知らせてからの増分で、mqtt-out に空きができてから1件にまとめて知らせる（満杯のまま知らせると、知らせの event がまた telemetry を追い出し、知らせが知らせを生む）
 - mqtt-tx は切断中、state をトピックごとの最新の1件だけ保持し、復帰時に再公開する。event・cmd・ack は最大2000件保持し、telemetry は捨てる（数える）
 - 終了（SIGTERM）：受信停止 → core が inbound を空にする → history を書き切る → mqtt-tx が gw-01 の offline の state を送り切る → 切断
 
@@ -274,6 +275,15 @@ class IMqttClient {
 - TIMED\_OUT を確かめた system 時刻を `finished_ts` に残し、failed の request/ack と COMMAND\_FAILED の ts は max(発行のときの system 時刻, `finished_ts`) にする。これで ts は必ず expires\_at＋2秒以降になる
 - system 時刻が前へ動いた場合は steady の12秒が後に来るので、早くはならない。後ろへ大きく動いた場合（NTP の一斉補正など）は、その分だけ TIMED\_OUT が遅れる。上限は設けない（#64 の決定：期限はデバイスが自分の時計で判定するので、steady だけで先に failed にすると「failed なのに実行される」が起きうる）
 - request の再送（2秒×3回）・UART の TIMED\_OUT（＋8秒）は steady だけで、変えない
+
+### request/ack の limited・applied（v0.2.9 #67、Phase 11）
+
+要求が安全制約で丸められたことを要求元（作品04）に伝える。request の指令の cmd/ack（done）に `limited`・`applied` があれば、request/ack の done にそのまま写す（`limited: false` も写す）。
+
+- 無い項目は付けない（受け手は「分からない」と扱う）。accepted の cmd/ack にだけあった値も写さない
+- 指令を伴わない done（EMERGENCY の解除の承認）と、done 以外の status には付けない
+- MQTT・UART のどちらの指令も同じ。同じ request\_id の送り直しには、記憶した同じ値を返す。再起動をまたいだ送り直しには付けない（履歴に残していない）
+- 値は `CommandRecord::limits` → `RequestRecord::limits` と渡す（gw\_01\_lite の `_limits`）
 
 ## 7. プラットフォームの抽象化
 

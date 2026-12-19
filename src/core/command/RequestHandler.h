@@ -7,6 +7,8 @@
 // - request_id を1時間記憶し、重複には新しい指令を作らず現在の状態を返す（D5。再起動をまたぐ分は Phase 5）
 // - request/ack は accepted（cmd_id）→ done／failed、または rejected（reason）。
 //   結果と reason の対応は open-questions #22
+// - done には、指令の cmd/ack（done）にあった limited・applied をそのまま写す（v0.2.9 #67。
+//   _limits と同じ）。無ければ付けない。承認の done と done 以外にも付けない
 #pragma once
 
 #include <cstdint>
@@ -54,6 +56,7 @@ struct RequestRecord {
   std::string status;     // accepted・rejected・done・failed
   std::optional<std::string> cmd_id;
   std::optional<std::string> reason;
+  Json limits = Json::object();  // 指令の cmd/ack（done）の limited・applied（あるものだけ。#67）
   std::string op;
   std::optional<ActuatorKey> key;  // set_actuator の対象
   std::string owner;               // Arbiter の主張の主（request:<request_id>）

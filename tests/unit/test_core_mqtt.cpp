@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "adapters/mqtt/SchemaValidator.h"
 #include "core/Core.h"
 #include "core/common/Clock.h"
 #include "core/common/Ids.h"
@@ -31,6 +32,7 @@ class CoreMqttTest : public ::testing::Test {
                                            {},
                                            std::nullopt},
                       clock, ids};
+  gw::adapters::SchemaValidator validator{std::string{GW_IOTSPEC_DIR} + "/schemas"};
   std::uint32_t seq_ = 0;
 
   void SetUp() override { (void)core.start(); }
@@ -67,9 +69,12 @@ class CoreMqttTest : public ::testing::Test {
     clock.advance(d);
     return core.on_timer(clock.steady_now());
   }
-  static std::vector<std::string> codes(const gw::core::Outputs& out) {
+  // event のコード。発行した電文はすべて Schema で検証する（detail の必須の項目は v0.2.9 #66）
+  std::vector<std::string> codes(const gw::core::Outputs& out) {
     std::vector<std::string> result;
     for (const auto& m : out.mqtt) {
+      const auto v = validator.validate(m.payload);
+      EXPECT_TRUE(v.ok) << m.topic << " " << v.reason << " " << v.detail;
       const auto j = Json::parse(m.payload);
       if (j["schema"] == "iot.v1.event") {
         result.push_back(j["payload"]["code"]);
@@ -127,7 +132,8 @@ TEST_F(CoreMqttTest, ClockSkewReplacesTsAndEventIsOncePerHour) {
   const auto event = Json::parse(out.mqtt[0].payload);
   EXPECT_EQ(event["device_id"], "gw-01");
   EXPECT_EQ(event["payload"]["severity"], "warning");
-  EXPECT_EQ(event["payload"]["detail"]["device_id"], "mcu-cpp-01");
+  // 発信元と、置き換える前の ts（v0.2.9 #66）
+  EXPECT_EQ(event["payload"]["detail"], (Json{{"device_id", "mcu-cpp-01"}, {"ts", skewed}}));
   // ts を受信時刻に置き換えるので、遅延到着とは判定せず最新値を更新する
   EXPECT_EQ(core.registry().find("mcu-cpp-01")->channels.at("temp_air").value, 1.0);
   clock.advance(std::chrono::minutes{59});
@@ -167,8 +173,12 @@ TEST_F(CoreMqttTest, StaleMakesSuspectThenLwtMakesOfflineWithEvent) {
                            {"fw_version", "1.0"}}),
              "state");
   EXPECT_EQ(codes(out), std::vector<std::string>{"DEVICE_OFFLINE"});
+  EXPECT_EQ(Json::parse(out.mqtt[0].payload)["payload"]["detail"],
+            (Json{{"device_id", "mcu-cpp-01"}}));
   out = online_state(2);
   EXPECT_EQ(codes(out), std::vector<std::string>{"DEVICE_ONLINE"});
+  EXPECT_EQ(Json::parse(out.mqtt[0].payload)["payload"]["detail"],
+            (Json{{"device_id", "mcu-cpp-01"}}));
 }
 
 TEST_F(CoreMqttTest, OwnMessagesAreIgnored) {

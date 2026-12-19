@@ -3,6 +3,31 @@
 作品03（iot-control-hub-rpi、gw-01）の変更の記録。版は CMake の `VERSION` とタグ `vX.Y.Z` で、マージ後に io が付ける。
 v0.9.2 までの変更は各 PR（#1〜#10）を参照。
 
+## v0.9.7（Phase 11：共通仕様 v0.2.9 への追随）
+
+共通仕様 v0.2.8・v0.2.9（open-questions #65〜#69）に合わせる。作品03 で直したのは CR-2（#67）と、#69 に書かれた数え漏れ。
+
+### 変更
+
+- 共通仕様とキットを v0.2.9 にした（IOTSPEC_REF。キットに request_ack_limited があることを scripts/check-iotspec.py で確かめる）
+- **CR-2（#67）**：request の指令の cmd/ack（done）にある `limited`・`applied` を、request/ack の done にそのまま写す。
+  無ければ付けない。承認の done と、done 以外の status にも付けない
+
+### 修正
+
+- **追い出しの数え漏れ（#69）**：満杯の mqtt-out から追い出した telemetry を、入らなかった電文と同じに数える。
+  DATA_DROPPED（source `mqtt_out`）の count、品質の件数 `queue_dropped`、gwctl stats と統計のログの `mqtt_out_dropped` に入る
+- mqtt-out の DATA_DROPPED は、キューに空きができてから1件にまとめて知らせる（知らせ自身が telemetry を追い出して知らせを増やすのを防ぐ）
+
+### 確かめたこと（変更なし）
+
+- CR-1（#66）：CLOCK_SKEW・DATA_DROPPED・DEVICE_OFFLINE・DEVICE_ONLINE の detail は v0.2.9 の Schema に合う
+- #69：DATA_DROPPED の count は source ごとに独立した、前回知らせてからの増分
+
+### テスト
+
+- 単体：CoreRequestTest 3件、CoreRunnerTest 2件、QueueDropped 1件。CoreMqttTest で発行した電文を Schema で検証する。契約テスト v0.2.9 の gw-01 全12件
+
 ## v0.9.6（Phase 10：cmd の期限と TIMED_OUT を同じ時刻から作る）
 
 結合テスト（iot-system-integration）の findings F2：v0.9.5 で、failed の request/ack が最初の cmd の送信から

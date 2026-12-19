@@ -390,12 +390,15 @@ TEST_F(CoreRequestTest, UartRequestGoesThroughCmdAndAck) {
   EXPECT_EQ(frames[0].op, 0x01);  // SET_FAN_OVERRIDE
   EXPECT_EQ(frames[0].ttl_s, 30);
   EXPECT_EQ(frames[0].args, (std::vector<std::int32_t>{250}));
-  const auto ack = take(rx(u::Ack{0, frames[0].cmd_ref, 1, 0, 0, 250}));
+  const auto ack = take(rx(u::Ack{0, frames[0].cmd_ref, 1, 0, 1, 700}));
   const auto cmd_acks = of(ack, "/cmd/ack");
   ASSERT_EQ(cmd_acks.size(), 1U);  // mcu-c-01 名義の cmd/ack
   EXPECT_EQ(cmd_acks[0]["cmd_id"], acks(published)[0]["cmd_id"]);
   ASSERT_EQ(acks(ack).size(), 1U);
   EXPECT_EQ(acks(ack)[0]["status"], "done");
+  // UART の ACK から作った cmd/ack の limited・applied も写す（v0.2.9 #67）
+  EXPECT_EQ(acks(ack)[0]["limited"], true);
+  EXPECT_EQ(acks(ack)[0]["applied"], (Json{{"level", 700}}));
 }
 
 TEST_F(CoreRequestTest, LeaseExpiryHandsOverWithoutRelease) {
@@ -409,4 +412,71 @@ TEST_F(CoreRequestTest, LeaseExpiryHandsOverWithoutRelease) {
   EXPECT_EQ(cmds(expired)[0]["priority"], "schedule");
   EXPECT_EQ(cmds(expired)[0]["lease_s"], 40);
   EXPECT_TRUE(acks(expired).empty());
+}
+
+// ---- request/ack の limited・applied（v0.2.9 #67）
+
+TEST_F(CoreRequestTest, DoneCopiesLimitedAndAppliedFromCmdAck) {
+  const auto cmd_id = cmds(request(set(rid(40), kCpp, "fan_main", 500)))[0]["cmd_id"];
+  // accepted の limited・applied は写さない（done のものだけ）
+  EXPECT_TRUE(acks(take(mqtt(envelope("iot.v1.cmd_ack", kCpp, cpp_seq_++,
+                                      Json{{"cmd_id", cmd_id},
+                                           {"status", "accepted"},
+                                           {"limited", true},
+                                           {"applied", Json{{"level", 400}}}}),
+                             "cmd/ack")))
+                  .empty());
+  const auto done = acks(take(mqtt(envelope("iot.v1.cmd_ack", kCpp, cpp_seq_++,
+                                            Json{{"cmd_id", cmd_id},
+                                                 {"status", "done"},
+                                                 {"limited", true},
+                                                 {"applied", Json{{"level", 300}}},
+                                                 {"reason", nullptr}}),
+                                   "cmd/ack")));
+  ASSERT_EQ(done.size(), 1U);
+  EXPECT_EQ(done[0]["status"], "done");
+  EXPECT_EQ(done[0]["limited"], true);
+  EXPECT_EQ(done[0]["applied"], (Json{{"level", 300}}));
+  // 同じ request_id の送り直しにも、同じ結果を返す
+  const auto again = acks(request(set(rid(40), kCpp, "fan_main", 500)));
+  ASSERT_EQ(again.size(), 1U);
+  EXPECT_EQ(again[0], done[0]);
+}
+
+TEST_F(CoreRequestTest, DoneKeepsLimitedFalseAndOmitsMissingItems) {
+  const auto first = cmds(request(set(rid(41), kCpp, "fan_main", 500)))[0]["cmd_id"];
+  const auto with_false = acks(cpp_ack(first, "done"));  // limited: false、applied なし
+  ASSERT_EQ(with_false.size(), 1U);
+  EXPECT_EQ(with_false[0]["limited"], false);
+  EXPECT_FALSE(with_false[0].contains("applied"));
+
+  const auto second = cmds(request(set(rid(42), kCpp, "pump", 500)))[0]["cmd_id"];
+  // accepted にあっても、done に無ければ付けない
+  (void)cpp_ack(second, "accepted");
+  const auto missing =
+      acks(take(mqtt(envelope("iot.v1.cmd_ack", kCpp, cpp_seq_++,
+                              Json{{"cmd_id", second}, {"status", "done"}, {"reason", nullptr}}),
+                     "cmd/ack")));
+  ASSERT_EQ(missing.size(), 1U);
+  EXPECT_EQ(missing[0]["status"], "done");
+  EXPECT_FALSE(missing[0].contains("limited"));
+  EXPECT_FALSE(missing[0].contains("applied"));
+}
+
+TEST_F(CoreRequestTest, FailedAndRejectedDoNotCopyLimitedOrApplied) {
+  int n = 43;
+  for (const std::string status : {"failed", "rejected"}) {
+    const auto cmd_id = cmds(request(set(rid(n++), kCpp, "fan_main", 500)))[0]["cmd_id"];
+    const auto result = acks(take(mqtt(envelope("iot.v1.cmd_ack", kCpp, cpp_seq_++,
+                                                Json{{"cmd_id", cmd_id},
+                                                     {"status", status},
+                                                     {"limited", true},
+                                                     {"applied", Json{{"level", 300}}},
+                                                     {"reason", "unsafe"}}),
+                                       "cmd/ack")));
+    ASSERT_EQ(result.size(), 1U) << status;
+    EXPECT_EQ(result[0]["status"], "failed") << status;
+    EXPECT_FALSE(result[0].contains("limited")) << status;
+    EXPECT_FALSE(result[0].contains("applied")) << status;
+  }
 }

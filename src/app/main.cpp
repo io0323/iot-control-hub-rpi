@@ -482,7 +482,8 @@ int run(int argc, char** argv) {
     return gw::core::ExternalCounts{
         rejected, gw::app::queue_dropped(in.inbound_dropped, uart_io.stats(), runner.stats(), tx)};
   });
-  runner.set_inbound_evicted([&] { return uart_io.stats().evicted_telemetry; });
+  runner.set_inbound_lost(
+      [&] { return gw::app::inbound_lost(ingest.stats().inbound_dropped, uart_io.stats()); });
   runner.on_reconnect([&](bool uart, bool mqtt) {
     if (uart) {
       uart_io.reconnect();

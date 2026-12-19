@@ -37,7 +37,7 @@ void CoreRunner::run() {
   dispatch(core_.start());
   auto next_stats = clock_.steady_now() + kStatsInterval;
   for (;;) {
-    report_inbound_evicted();
+    report_inbound_lost();
     auto deadline = clock_.steady_now() + kMaxWait;
     if (const auto next = core_.next_deadline()) {
       deadline = std::min(deadline, *next);
@@ -140,17 +140,17 @@ void CoreRunner::dispatch(core::Outputs out) {
   report_mqtt_dropped();
 }
 
-void CoreRunner::report_inbound_evicted() {
+void CoreRunner::report_inbound_lost() {
   // 次を取り出す前に見る：取り出した直後は満杯が続いていても1件空くので、空きとは言えない
-  if (!inbound_evicted_ || inbound_.size() >= inbound_.capacity()) {
+  if (!inbound_lost_ || inbound_.size() >= inbound_.capacity()) {
     return;
   }
-  const auto total = inbound_evicted_();
-  if (total == inbound_evicted_reported_) {
+  const auto total = inbound_lost_();
+  if (total == inbound_lost_reported_) {
     return;
   }
-  const auto count = total - inbound_evicted_reported_;
-  inbound_evicted_reported_ = total;
+  const auto count = total - inbound_lost_reported_;
+  inbound_lost_reported_ = total;
   // inbound を通さず core に直接渡す（満杯に戻っても知らせを失わない）
   dispatch(core_.step(core::Inbound{core::HistoryDropped{count, "inbound"}}));
 }

@@ -11,6 +11,10 @@
 
 namespace gw::app {
 
+// inbound で捨てた電文：UART の telemetry の追い出しと、mqtt-loop が入れられなかった電文
+// （open-questions #65・#66）。DATA_DROPPED（source=inbound）の count の合計と、queue_dropped に入る
+[[nodiscard]] std::uint64_t inbound_lost(std::uint64_t inbound_timeouts, const UartIoStats& uart);
+
 // キュー（inbound・mqtt-out）と切断中の保持で捨てた電文。送信制限（レート）で捨てたものは含めない。
 // inbound_timeouts：mqtt-loop が200ms 待っても inbound に入らず捨てた電文（MqttIngest）
 [[nodiscard]] std::uint64_t queue_dropped(std::uint64_t inbound_timeouts, const UartIoStats& uart,

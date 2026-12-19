@@ -9,7 +9,7 @@ systemd のもとで自分の状態（CPU 温度・使用率、メモリ、デ�
 - **対応する共通仕様：iot-common-spec v0.2.9**（トピックは `iot/v1/...`）。契約テスト `iotspec-contract --role gw-01` の全チェックに合格
 - 設計：[要件定義・基本設計書](docs/design/01-requirements-basic-design.md)、[詳細設計書](docs/design/02-detailed-design.md)、
   [未決事項](docs/open-questions.md)、[テスト仕様（要件とテストの対応）](docs/test-spec.md)
-- 現在のフェーズ：Phase 12（inbound の追い出しの数え漏れ）まで。次は実機フェーズ
+- 現在のフェーズ：Phase 13（inbound に入れられなかった MQTT の電文の数え方）まで。次は実機フェーズ
 
 ## 構成（スレッドとキュー）
 
@@ -124,7 +124,7 @@ systemctl status iot-gw; journalctl -u iot-gw -f
 | デバイス無応答 | mcu-cpp-01 が ACK を返さない → offline の state | ACK タイムアウトで失敗。offline のデバイス宛の新規指令は即失敗 | 合格：2秒×4回で COMMAND_FAILED（timeout）、offline 後の要求は2秒以内に rejected（target_offline） |
 | 不正・破損メッセージ | 不正な JSON・スキーマ違反60件、CRC の合わないフレーム20件 | 破棄してカウンタ加算。同一送信元から大量ならログを抑制 | 合格：mqtt_rejected ≥ 60、uart_discarded ≥ 20、同じ送信元のログは2行以下、正しいフレームは変換し続ける |
 | キュー満杯 | キューを小さくして（inbound 16・mqtt-out 8・history 8）ルールを400回発火・解除 | telemetry は破棄、重要メッセージは待機。破棄数を公開 | 合格：破棄数を gwctl stats と DATA_DROPPED（[#54](docs/open-questions.md)）で公開、制御は止まらない |
-| UART の連続送信 | inbound を8にして、telemetry のフレームを1000件続けて送る | 古い telemetry を追い出し、破棄数を公開 | 合格：DATA_DROPPED（source inbound）の count の合計が gwctl stats の `inbound_evicted` と一致（[#65](docs/open-questions.md)） |
+| UART の連続送信 | inbound を8にして、telemetry のフレームを1000件続けて送る | 古い telemetry を追い出し、破棄数を公開 | 合格：DATA_DROPPED（source inbound）の count の合計が gwctl stats の `inbound_evicted`＋`inbound_dropped` と一致（[#65・#66](docs/open-questions.md)） |
 | 起動（NFR-06・07） | systemctl start（Type=notify、ProtectSystem=strict） | 3秒以内に READY=1。専用ユーザー iotgw・補助グループ dialout | 合格：142ms、user=iotgw |
 | 管理ソケット（FR-15） | RuntimeDirectory の /run/iot-gw/gwctl.sock に gwctl | 応答する | 合格 |
 | 異常終了（NFR-04） | kill -KILL（MainPID） | Restart=on-failure で5秒以内に起動し直し、直前に確定した履歴が残る | 合格：2105ms で再起動、requests 1→1 行 |

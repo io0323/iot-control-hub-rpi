@@ -50,11 +50,9 @@ class CoreRunner {
   // history キュー（Phase 5）。満杯なら open-questions #41 の順に捨て、DATA_DROPPED で知らせる。
   // 終了時に閉じる（history スレッドが書き切って終わる）
   void set_history(core::BoundedQueue<core::history::HistoryRecord>* queue) { history_ = queue; }
-  // inbound から追い出した UART の telemetry の累計（UartIo の evicted_telemetry）。
-  // DATA_DROPPED（source=inbound）で知らせる（open-questions #65）
-  void set_inbound_evicted(std::function<std::uint64_t()> count) {
-    inbound_evicted_ = std::move(count);
-  }
+  // inbound で捨てた電文の累計（QueueStats の inbound_lost：UART の telemetry の追い出しと、
+  // mqtt-loop が入れられなかった電文）。DATA_DROPPED（source=inbound）で知らせる（#65・#66）
+  void set_inbound_lost(std::function<std::uint64_t()> count) { inbound_lost_ = std::move(count); }
   // gwctl への応答（admin スレッドに渡す）
   void on_admin_reply(std::function<void(const core::AdminReply&)> handler) {
     admin_handler_ = std::move(handler);
@@ -69,8 +67,8 @@ class CoreRunner {
   // mqtt-out で捨てた件数を知らせる。満杯の間は待ち、空きができてから1件にまとめる
   // （知らせの event がまた telemetry を追い出し、知らせが知らせを生むのを防ぐ）
   void report_mqtt_dropped();
-  // inbound から追い出した件数も同じに、空きができてから1件にまとめて知らせる
-  void report_inbound_evicted();
+  // inbound で捨てた件数も同じに、空きができてから1件にまとめて知らせる
+  void report_inbound_lost();
 
   core::Core& core_;
   const core::IClock& clock_;
@@ -83,8 +81,8 @@ class CoreRunner {
   std::function<void(const core::AdminReply&)> admin_handler_;
   core::BoundedQueue<core::history::HistoryRecord>* history_ = nullptr;
   std::uint64_t mqtt_dropped_unreported_ = 0;  // 前回知らせてから mqtt-out で捨てた件数
-  std::function<std::uint64_t()> inbound_evicted_;
-  std::uint64_t inbound_evicted_reported_ = 0;  // 知らせた分までの累計
+  std::function<std::uint64_t()> inbound_lost_;
+  std::uint64_t inbound_lost_reported_ = 0;  // 知らせた分までの累計
   std::atomic<std::chrono::steady_clock::rep> last_loop_{
       std::chrono::steady_clock::now().time_since_epoch().count()};
   mutable std::mutex stats_mutex_;

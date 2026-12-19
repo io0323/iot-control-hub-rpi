@@ -2,7 +2,7 @@
 
 IoT ポートフォリオの作品03（C++ × Raspberry Pi、ゲートウェイ）。作品01（UART）・作品02（MQTT）のデータを集め、
 ルールで判断して指令を出し、作品04の要求を調停する。共通仕様は iot-common-spec（タグ v0.2.9）。
-Phase 12（inbound の追い出しの数え漏れ、open-questions #65）まで済み。次は実機フェーズ（README「実機フェーズで残っていること」）。
+Phase 13（inbound に入れられなかった MQTT の電文の数え方、open-questions #66）まで済み。次は実機フェーズ（README「実機フェーズで残っていること」）。
 
 ## 正とするもの（食い違ったら上を優先する）
 1. iot-common-spec v0.2.9 の `docs/spec.md`・`schemas/`・`profiles/`・`uart/golden/` と、参照実装

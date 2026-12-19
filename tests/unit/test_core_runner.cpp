@@ -1,16 +1,20 @@
-// CoreRunner の mqtt-out・inbound の追い出しと数え方（v0.2.9 #69、open-questions #65）：
+// CoreRunner の mqtt-out・inbound で捨てた電文の数え方（v0.2.9 #69、open-questions #65・#66）：
 // 追い出した telemetry と、入らなかった新しい電文を、DATA_DROPPED（source=mqtt_out）の count と
 // 品質の件数 queue_dropped に同じように入れる
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "adapters/mqtt/MqttIngest.h"
+#include "adapters/mqtt/SchemaValidator.h"
 #include "app/CoreRunner.h"
 #include "app/QueueStats.h"
 #include "app/UartIo.h"
@@ -178,7 +182,7 @@ TEST_F(CoreRunnerTest, InboundEvictionsAreReportedOnceAfterTheQueueHasRoom) {
   };
   std::atomic<std::uint64_t> evicted{0};
   std::atomic<bool> refilled{true};
-  r.set_inbound_evicted([&] { return evicted.load(); });
+  r.set_inbound_lost([&] { return evicted.load(); });
   r.on_admin_reply([&](const gw::core::AdminReply&) {
     if (evicted < 20) {
       ++evicted;  // 満杯の間に追い出しが続く
@@ -212,7 +216,7 @@ TEST_F(CoreRunnerTest, EvictedUartTelemetryReachesDataDroppedQueueDroppedAndGwct
   gw::core::BoundedQueue<MqttTx> out{64};
   gw::app::UartIo io(pty.path(), 115200, in, uart_out, clock);
   gw::app::CoreRunner r{core, clock, in, uart_out, out, [] {}};
-  r.set_inbound_evicted([&] { return io.stats().evicted_telemetry; });
+  r.set_inbound_lost([&] { return gw::app::inbound_lost(0, io.stats()); });
   io.start();
   ASSERT_TRUE(until([&] { return in.size() == 1; }));  // UartLinkUp（追い出されない）
   constexpr int kFrames = 10;
@@ -242,6 +246,53 @@ TEST_F(CoreRunnerTest, EvictedUartTelemetryReachesDataDroppedQueueDroppedAndGwct
   EXPECT_EQ(gw::app::queue_stats(0, uart, r.stats())["inbound_evicted"], 7);
 }
 
+// 満杯の inbound に、MQTT の受信側が入れられなかった電文（200ms 待って捨てる）と、
+// UART の telemetry の追い出しの両方があるとき、count はその合計になる（#66）
+TEST_F(CoreRunnerTest, MqttMessagesThatDoNotFitAreCountedWithUartEvictions) {
+  PtyPair pty;
+  gw::core::BoundedQueue<gw::core::Inbound> in{4};
+  gw::core::BoundedQueue<MqttTx> out{64};
+  gw::adapters::SchemaValidator validator(std::string{GW_IOTSPEC_DIR} + "/schemas");
+  gw::adapters::MqttIngest ingest(
+      validator, {"gw-01", "mcu-c-01"}, clock, [&in](gw::core::Inbound msg) {
+        return in.push_for(std::move(msg), gw::adapters::MqttIngest::kInboundWait);
+      });
+  gw::app::UartIo io(pty.path(), 115200, in, uart_out, clock);
+  gw::app::CoreRunner r{core, clock, in, uart_out, out, [] {}};
+  r.set_inbound_lost(
+      [&] { return gw::app::inbound_lost(ingest.stats().inbound_dropped, io.stats()); });
+  io.start();
+  ASSERT_TRUE(until([&] { return in.size() == 1; }));  // UartLinkUp（追い出されない）
+  for (int n = 0; n < 5; ++n) {                        // 3件が残り、2件を追い出す
+    pty.write(u::encode_frame(u::Telemetry{static_cast<std::uint16_t>(n), 1000, 2500, 0, 1, 0}));
+  }
+  ASSERT_TRUE(until([&] { return io.stats().evicted_telemetry == 2; }));
+  std::ifstream file(std::string{GW_IOTSPEC_DIR} + "/samples/valid/state__online.json");
+  const std::string state{std::istreambuf_iterator<char>(file), {}};
+  for (int n = 0; n < 3; ++n) {
+    ingest.handle(gw::adapters::MqttMessage{"iot/v1/home/mcu-cpp-01/state", state, false});
+  }
+  ASSERT_EQ(ingest.stats().inbound_dropped, 3U);
+  std::thread t([&r] { r.run(); });
+  const auto reported = [&] { return out.size() > 0 && in.size() == 0; };
+  EXPECT_TRUE(until(reported));
+  io.stop();
+  in.close();
+  t.join();
+  std::vector<int> counts;
+  while (const auto tx = out.try_pop()) {
+    if (const auto count = drop_count(*tx, "inbound")) {
+      counts.push_back(*count);
+    }
+  }
+  EXPECT_EQ(counts, std::vector<int>{5});  // 1件にまとめる
+  const auto dropped = ingest.stats().inbound_dropped;
+  EXPECT_EQ(gw::app::queue_dropped(dropped, io.stats(), r.stats(), gw::app::MqttTxStats{}), 5U);
+  const auto queues = gw::app::queue_stats(dropped, io.stats(), r.stats());  // gwctl は内訳のまま
+  EXPECT_EQ(queues["inbound_dropped"], 3);
+  EXPECT_EQ(queues["inbound_evicted"], 2);
+}
+
 TEST(QueueStats, SumsQueuesAndHeldButNotRateLimit) {
   gw::app::UartIoStats uart;
   uart.evicted_telemetry = 4;
@@ -255,6 +306,7 @@ TEST(QueueStats, SumsQueuesAndHeldButNotRateLimit) {
   tx.dropped_telemetry_before_connect = 20;
   tx.dropped_held = 30;
   tx.dropped_telemetry_rate = 1000;  // 送信制限で捨てた分は含めない
+  EXPECT_EQ(gw::app::inbound_lost(100, uart), 104U);
   EXPECT_EQ(gw::app::queue_dropped(100, uart, runner, tx), 169U);
   EXPECT_EQ(gw::app::queue_stats(100, uart, runner), (Json{{"inbound_dropped", 100},
                                                            {"inbound_evicted", 4},

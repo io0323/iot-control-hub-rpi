@@ -1,6 +1,6 @@
 # テスト仕様（要件とテストの対応）
 
-要件定義・基本設計書の FR-01〜15 と NFR-01〜10 を、確かめるテストに紐付けた表（Phase 12：共通仕様 v0.2.9、inbound の追い出しの時点）。
+要件定義・基本設計書の FR-01〜15 と NFR-01〜10 を、確かめるテストに紐付けた表（Phase 13：共通仕様 v0.2.9、inbound で捨てた電文の数え方の時点）。
 テストの種類と動かし方：
 
 | 種類 | 置き場所 | コマンド | CI のジョブ |
@@ -59,7 +59,7 @@
 | UART の抜き差し | fault/test_faults.py: test_uart_unplug_marks_offline_and_replug_recovers |
 | デバイス無応答 | fault/test_faults.py: test_unresponsive_device_times_out_then_offline_fails_immediately |
 | 不正・破損メッセージ | fault/test_faults.py: test_invalid_and_corrupt_messages_are_counted_and_logs_suppressed |
-| キュー満杯 | fault/test_faults.py: test_queue_full_drops_and_reports_and_keeps_running<br>追い出しの数え方（v0.2.9 #69、open-questions #65）：unit/test_core_runner.cpp: CoreRunnerTest.EvictedTelemetryIsCountedInDataDroppedAndQueueDropped、RejectedAndEvictedAreCountedTheSameWay、InboundEvictionsAreReportedOnceAfterTheQueueHasRoom（満杯の間は知らせず、増分を1件に）、EvictedUartTelemetryReachesDataDroppedQueueDroppedAndGwctl、QueueStats.SumsQueuesAndHeldButNotRateLimit<br>fault/test_faults.py: test_uart_burst_evicts_from_inbound_and_reports_the_exact_count<br>event の detail（#66）：unit/test_core_mqtt.cpp（CLOCK_SKEW・DEVICE_OFFLINE・DEVICE_ONLINE）、unit/test_core_history.cpp（DATA_DROPPED） |
+| キュー満杯 | fault/test_faults.py: test_queue_full_drops_and_reports_and_keeps_running<br>捨てた電文の数え方（v0.2.9 #69、open-questions #65・#66）：unit/test_core_runner.cpp: CoreRunnerTest.EvictedTelemetryIsCountedInDataDroppedAndQueueDropped、RejectedAndEvictedAreCountedTheSameWay、InboundEvictionsAreReportedOnceAfterTheQueueHasRoom（満杯の間は知らせず、増分を1件に）、EvictedUartTelemetryReachesDataDroppedQueueDroppedAndGwctl、MqttMessagesThatDoNotFitAreCountedWithUartEvictions（追い出しとの合計）、QueueStats.SumsQueuesAndHeldButNotRateLimit<br>fault/test_faults.py: test_uart_burst_evicts_from_inbound_and_reports_the_exact_count<br>event の detail（#66）：unit/test_core_mqtt.cpp（CLOCK_SKEW・DEVICE_OFFLINE・DEVICE_ONLINE）、unit/test_core_history.cpp（DATA_DROPPED） |
 | DB 書き込み失敗・ディスク満杯 | fault-systemd: DB 書き込み失敗・ディスク満杯（保持・再試行、ALERT に入り、回復で NORMAL に戻る） |
 | ハングアップ | fault-systemd: ハングアップ（SIGSTOP → WatchdogSec） |
 | 異常終了 | fault-systemd: 異常終了（SIGKILL） |

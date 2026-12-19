@@ -3,6 +3,24 @@
 作品03（iot-control-hub-rpi、gw-01）の変更の記録。版は CMake の `VERSION` とタグ `vX.Y.Z` で、マージ後に io が付ける。
 v0.9.2 までの変更は各 PR（#1〜#10）を参照。
 
+## v0.9.9（Phase 13：inbound に入れられなかった MQTT の電文）
+
+open-questions #66 の io の決定（2026-12-19）に合わせる。
+
+### 修正
+
+- MQTT の受信側（mqtt-loop）が200ms 待っても inbound に入れられず捨てた電文を、DATA_DROPPED（source `inbound`）の count に入れる。
+  count は UART の telemetry の追い出しとの合計で、前回知らせてからの増分。知らせ方（空きができてから1件にまとめる）は v0.9.8 のまま
+- `queue_dropped` と gwctl stats（`inbound_dropped`・`inbound_evicted`）は変わらない
+
+### 決定・記録
+
+- #66 を決定にした。共通仕様 次の版の候補（#67）の `inbound` の文面を、捨てた電文の両方を含むように直した
+
+### テスト
+
+- 単体：CoreRunnerTest 1件（追い出しと入らなかった電文の合計が、count と queue_dropped で一致する）。障害注入の UART の連続送信は、count の合計を両方の和と比べる
+
 ## v0.9.8（Phase 12：inbound の追い出しの数え漏れ）
 
 open-questions #65 の io の決定（2026-12-19）に合わせる。

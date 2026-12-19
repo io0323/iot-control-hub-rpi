@@ -417,3 +417,44 @@ async def test_queue_full_drops_and_reports_and_keeps_running(
         rules = await asyncio.to_thread(gateway.gwctl, "rules")
         assert rules["ok"]
     gateway.stop()
+
+
+async def test_uart_burst_evicts_from_inbound_and_reports_the_exact_count(
+    broker: BrokerAddress, gateway_factory: GatewayFactory, tmp_path: Path
+) -> None:
+    """inbound から追い出した UART の telemetry が gwctl・DATA_DROPPED に同じ件数で出る（#65）。"""
+    link = tmp_path / "ttyGW"
+    peer = UartPeer(link)
+    peer.plug()
+    gateway = await asyncio.to_thread(
+        gateway_factory, str(link), None, None, {"queues": {"inbound": 8}}
+    )
+    async with observing(broker) as seen:
+        assert await asyncio.to_thread(
+            gateway.wait_for_log, r"event=device_status device=mcu-c-01 from=\S+ to=online", 15
+        ), gateway.log()
+        burst = b"".join(
+            encode_frame(Telemetry(peer._next(Telemetry.TYPE), peer.uptime, 2500, 0, 1, 0))  # type: ignore[call-arg]
+            for _ in range(100)
+        )
+        for _ in range(10):
+            peer.send_raw(burst)
+            await asyncio.sleep(0.05)
+
+        def counts() -> list[int]:
+            return [
+                e["detail"]["count"]
+                for e in _events(seen, "DATA_DROPPED")
+                if e["detail"]["source"] == "inbound"
+            ]
+
+        await asyncio.sleep(1)
+        stats = await asyncio.to_thread(gateway.gwctl, "stats")
+        evicted = stats["result"]["process"]["queues"]["inbound_evicted"]
+        assert evicted > 0, stats["result"]["process"]
+        assert await _until(lambda: sum(counts()) >= evicted, 30), (evicted, counts())
+        assert sum(counts()) == evicted, (evicted, counts())
+        assert stats["result"]["quality"]["queue_dropped"] >= evicted
+        assert len(counts()) < evicted, (evicted, counts())  # まとめて知らせている
+    peer.unplug()
+    gateway.stop()

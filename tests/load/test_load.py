@@ -109,6 +109,7 @@ def _drops(stats: dict[str, Any]) -> dict[str, int]:
     h = stats["result"]["process"]["history"]
     return {
         "inbound_dropped": q["inbound_dropped"],
+        "inbound_evicted": q["inbound_evicted"],
         "mqtt_out_dropped": q["mqtt_out_dropped"],
         "history_dropped": q["history_dropped"],
         "history_buffer_dropped": h["dropped"],

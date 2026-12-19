@@ -41,6 +41,7 @@
 #include "adapters/platform/SysInfo.h"
 #include "app/CoreRunner.h"
 #include "app/MqttTxWorker.h"
+#include "app/QueueStats.h"
 #include "app/Supervisor.h"
 #include "app/UartIo.h"
 #include "core/Core.h"
@@ -138,7 +139,8 @@ void log_stats(const gw::core::Core& core, const gw::adapters::IngestStats& in,
                                 static_cast<double>(in.validated);
   spdlog::info(
       "event=stats final={} mqtt_received={} mqtt_accepted={} own_echo={} requests={} "
-      "inbound_dropped={}{} validate_avg_us={:.1f} duplicates={} gaps={} clock_skew={} late={} "
+      "inbound_dropped={} inbound_evicted={}{} validate_avg_us={:.1f} duplicates={} gaps={} "
+      "clock_skew={} late={} "
       "unregistered={} stale_transitions={} devices_registered={} device_events={} "
       "uart_frames={}{} published={} dropped_telemetry_rate={} dropped_telemetry_disconnected={} "
       "dropped_telemetry_before_connect={} dropped_held={} uart_disconnects={} "
@@ -147,16 +149,17 @@ void log_stats(const gw::core::Core& core, const gw::adapters::IngestStats& in,
       "mqtt_cmd_retries={} request_duplicates={} command_failed_events={} rules={} rules_fired={} "
       "rules_cleared={} rule_commands_rejected={} renewals={} renewals_skipped={} mode={} "
       "mode_changes={} approvals={} reloads={}{}",
-      final, in.received, in.accepted, in.own_echo, in.requests, in.inbound_dropped, rejected,
-      avg_us, c.mqtt_duplicates, c.mqtt_gaps, c.mqtt_clock_skew, c.mqtt_late, c.mqtt_unregistered,
-      c.stale_transitions, c.devices_registered, c.device_events, c.uart_frames, discards,
-      tx.published, tx.dropped_telemetry_rate, tx.dropped_telemetry_disconnected,
-      tx.dropped_telemetry_before_connect, tx.dropped_held, uart.disconnects, runner.mqtt_dropped(),
-      cmd.submitted, cmd.done, cmd.rejected, cmd.failed, cmd.timed_out, cmd.expired, cmd.uart_sent,
-      cmd.uart_retries, cmd.mqtt_sent, cmd.mqtt_retries, core.requests().stats().duplicates,
-      c.command_failed_events, core.rules().rules().size(), c.rules_fired, c.rules_cleared,
-      c.rule_commands_rejected, cmd.renewals, cmd.renewals_skipped, core.system_mode().mode(),
-      c.mode_changes, core.requests().stats().approvals, c.reloads, devices);
+      final, in.received, in.accepted, in.own_echo, in.requests, in.inbound_dropped,
+      uart.evicted_telemetry, rejected, avg_us, c.mqtt_duplicates, c.mqtt_gaps, c.mqtt_clock_skew,
+      c.mqtt_late, c.mqtt_unregistered, c.stale_transitions, c.devices_registered, c.device_events,
+      c.uart_frames, discards, tx.published, tx.dropped_telemetry_rate,
+      tx.dropped_telemetry_disconnected, tx.dropped_telemetry_before_connect, tx.dropped_held,
+      uart.disconnects, runner.mqtt_dropped(), cmd.submitted, cmd.done, cmd.rejected, cmd.failed,
+      cmd.timed_out, cmd.expired, cmd.uart_sent, cmd.uart_retries, cmd.mqtt_sent, cmd.mqtt_retries,
+      core.requests().stats().duplicates, c.command_failed_events, core.rules().rules().size(),
+      c.rules_fired, c.rules_cleared, c.rule_commands_rejected, cmd.renewals, cmd.renewals_skipped,
+      core.system_mode().mode(), c.mode_changes, core.requests().stats().approvals, c.reloads,
+      devices);
 }
 
 // $CREDENTIALS_DIRECTORY/mqtt_password（systemd）、無ければ IOTSPEC_MQTT_PASSWORD（開発・CI）
@@ -267,7 +270,8 @@ gw::adapters::AdminServer::Hooks admin_hooks(BoundedQueue<gw::core::Inbound>& in
                                              std::filesystem::path db_path,
                                              const gw::adapters::HistoryWorker& history,
                                              const gw::app::CoreRunner& runner,
-                                             const gw::adapters::MqttIngest& ingest) {
+                                             const gw::adapters::MqttIngest& ingest,
+                                             const gw::app::UartIo& uart) {
   return gw::adapters::AdminServer::Hooks{
       [&inbound](gw::core::AdminRequest r) {
         return inbound.push_for(gw::core::Inbound{std::move(r)}, std::chrono::seconds{1});
@@ -290,7 +294,7 @@ gw::adapters::AdminServer::Hooks admin_hooks(BoundedQueue<gw::core::Inbound>& in
         }
         return rows;
       },
-      [&history, &runner, &ingest] {
+      [&history, &runner, &ingest, &uart] {
         const auto h = history.stats();
         const auto r = runner.stats();
         const auto in = ingest.stats();
@@ -304,10 +308,7 @@ gw::adapters::AdminServer::Hooks admin_hooks(BoundedQueue<gw::core::Inbound>& in
                                        {"dropped", h.dropped},
                                        {"purged", h.purged},
                                        {"gaps", h.gaps}}},
-            {"queues", gw::core::Json{{"inbound_dropped", in.inbound_dropped},
-                                      {"mqtt_out_dropped", r.mqtt_dropped()},
-                                      {"history_dropped", r.history_dropped},
-                                      {"heartbeat_skipped", r.heartbeat_skipped}}}};
+            {"queues", gw::app::queue_stats(in.inbound_dropped, uart.stats(), r)}};
       }};
 }
 
@@ -478,9 +479,10 @@ int run(int argc, char** argv) {
     for (const auto& [reason, count] : in.rejected) {
       rejected += count;
     }
-    return gw::core::ExternalCounts{rejected,
-                                    gw::app::queue_dropped(in.inbound_dropped, runner.stats(), tx)};
+    return gw::core::ExternalCounts{
+        rejected, gw::app::queue_dropped(in.inbound_dropped, uart_io.stats(), runner.stats(), tx)};
   });
+  runner.set_inbound_evicted([&] { return uart_io.stats().evicted_telemetry; });
   runner.on_reconnect([&](bool uart, bool mqtt) {
     if (uart) {
       uart_io.reconnect();
@@ -516,7 +518,7 @@ int run(int argc, char** argv) {
   // gwctl（admin スレッド）。ソケットを作れなければログに出して gwctl なしで動く（#48）
   gw::adapters::AdminServer admin(
       config.admin.socket,
-      admin_hooks(inbound, reload, config.history.db_path, history, runner, ingest));
+      admin_hooks(inbound, reload, config.history.db_path, history, runner, ingest, uart_io));
   runner.on_admin_reply([&](const gw::core::AdminReply& reply) { admin.deliver(reply); });
   if (admin.start()) {
     spdlog::info("event=admin_listening socket={}", config.admin.socket.string());

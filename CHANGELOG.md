@@ -3,6 +3,26 @@
 作品03（iot-control-hub-rpi、gw-01）の変更の記録。版は CMake の `VERSION` とタグ `vX.Y.Z` で、マージ後に io が付ける。
 v0.9.2 までの変更は各 PR（#1〜#10）を参照。
 
+## v0.9.8（Phase 12：inbound の追い出しの数え漏れ）
+
+open-questions #65 の io の決定（2026-12-19）に合わせる。
+
+### 修正
+
+- 満杯の inbound から追い出した UART の telemetry を、品質の件数 `queue_dropped`、gwctl stats と統計のログの `inbound_evicted`（新しい項目）、
+  DATA_DROPPED（source `inbound`）の count に入れる。それまでは数えていたが、どこにも出していなかった
+- 知らせは mqtt-out と同じく、inbound に空きができてから1件にまとめる。count は inbound について前回知らせてからの増分（共通仕様 v0.2.9 #69）
+
+### 決定・記録
+
+- #65 を決定にした。mqtt-out の分を空きができてから1件にまとめる動き（v0.9.7）はそのまま
+- 共通仕様 次の版の候補：DATA_DROPPED の source の既知の値に `inbound` を足す（#67、文書だけ）
+- 未決：mqtt-loop が inbound に入れられず捨てた電文も count に入れるか（#66）
+
+### テスト
+
+- 単体：CoreRunnerTest 2件、QueueStats 1件（QueueDropped を置き換え）。障害注入：UART の連続送信で、count の合計が追い出した件数と一致する。負荷試験の破棄 0 件の判定に `inbound_evicted` を足した
+
 ## v0.9.7（Phase 11：共通仕様 v0.2.9 への追随）
 
 共通仕様 v0.2.8・v0.2.9（open-questions #65〜#69）に合わせる。作品03 で直したのは CR-2（#67）と、#69 に書かれた数え漏れ。

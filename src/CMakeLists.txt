@@ -75,6 +75,7 @@ add_dependencies(gw_version gw_git_commit)
 add_library(gw_app STATIC
   app/CoreRunner.cpp
   app/MqttTxWorker.cpp
+  app/QueueStats.cpp
   app/Supervisor.cpp
   app/UartIo.cpp
 )
